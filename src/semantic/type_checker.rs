@@ -224,7 +224,15 @@ fn check_stmt(
                     });
                     return;
                 }
-                if let Some(val_ty) = infer_expr(value, symbols, locals, fn_ctx, errors) {
+                if let Some(val_ty) = infer_expr(
+                    value,
+                    Some(&info.var_type),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
                     if val_ty != info.var_type {
                         errors.push(SemanticError {
                             message: format!(
@@ -274,12 +282,85 @@ fn check_stmt(
                 });
             }
 
-            if let Some(val_ty) = infer_expr(value, symbols, locals, fn_ctx, errors) {
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(&var.var_type),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) {
                 if val_ty != var.var_type {
                     errors.push(SemanticError {
                         message: format!(
                             "Tipo incompatível em 'attribute:{}': esperado {:?}, recebido {:?}",
                             target, var.var_type, val_ty
+                        ),
+                        span: value.span,
+                    });
+                }
+            }
+        }
+
+        Stmt::AttributeIndex {
+            target,
+            index,
+            value,
+            span,
+        } => {
+            if let Some(idx_ty) =
+                infer_expr(index, None, symbols, let_targets, locals, fn_ctx, errors)
+            {
+                if idx_ty != VarType::Num {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Índice de lista em 'attribute:{}[...]' deve ser Num, recebido {:?}",
+                            target, idx_ty
+                        ),
+                        span: index.span,
+                    });
+                }
+            }
+
+            let Some(target_ty) = check_mutable_target(
+                target,
+                *span,
+                &format!("attribute:{}[...]", target),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) else {
+                return;
+            };
+
+            let VarType::List(elem_ty) = target_ty else {
+                errors.push(SemanticError {
+                    message: format!(
+                        "Indexação em 'attribute:{}[...]' exige uma lista, recebido {:?}",
+                        target, target_ty
+                    ),
+                    span: *span,
+                });
+                return;
+            };
+
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(elem_ty.as_ref()),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) {
+                if val_ty != *elem_ty {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Tipo incompatível em 'attribute:{}[...]': esperado {:?}, recebido {:?}",
+                            target, elem_ty, val_ty
                         ),
                         span: value.span,
                     });
@@ -320,7 +401,15 @@ fn check_stmt(
                 return;
             };
 
-            if let Some(expr_ty) = infer_expr(expr, symbols, locals, fn_ctx, errors) {
+            if let Some(expr_ty) = infer_expr(
+                expr,
+                Some(&var.var_type),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) {
                 if expr_ty != var.var_type {
                     errors.push(SemanticError {
                         message: format!(
@@ -363,7 +452,15 @@ fn check_stmt(
             }
 
             for (i, arg) in args.iter().enumerate() {
-                if let Some(arg_ty) = infer_expr(arg, symbols, locals, fn_ctx, errors) {
+                if let Some(arg_ty) = infer_expr(
+                    arg,
+                    param_types.get(i),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
                     if let Some(expected_ty) = param_types.get(i) {
                         if arg_ty != *expected_ty {
                             errors.push(SemanticError {
@@ -409,7 +506,9 @@ fn check_stmt(
                 action,
                 args,
                 *span,
+                None,
                 symbols,
+                let_targets,
                 locals,
                 fn_ctx,
                 errors,
@@ -439,7 +538,7 @@ fn check_stmt(
             else_body,
             ..
         } => {
-            check_condition(condition, symbols, locals, fn_ctx, errors);
+            check_condition(condition, symbols, let_targets, locals, fn_ctx, errors);
             for s in then_body {
                 check_stmt(
                     s,
@@ -473,7 +572,7 @@ fn check_stmt(
         Stmt::While {
             condition, body, ..
         } => {
-            check_condition(condition, symbols, locals, fn_ctx, errors);
+            check_condition(condition, symbols, let_targets, locals, fn_ctx, errors);
             for s in body {
                 check_stmt(
                     s,
@@ -491,33 +590,57 @@ fn check_stmt(
 
         Stmt::For {
             var,
-            start,
-            end,
+            source,
             body,
             span,
         } => {
-            if let Some(st) = infer_expr(start, symbols, locals, fn_ctx, errors) {
-                if st != VarType::Num {
-                    errors.push(SemanticError {
-                        message: format!(
-                            "Início do intervalo em 'for' deve ser Num, recebido {:?}",
-                            st
-                        ),
-                        span: start.span,
-                    });
+            let elem_type = match source {
+                ForSource::Range { start, end } => {
+                    if let Some(st) =
+                        infer_expr(start, None, symbols, let_targets, locals, fn_ctx, errors)
+                    {
+                        if st != VarType::Num {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Início do intervalo em 'for' deve ser Num, recebido {:?}",
+                                    st
+                                ),
+                                span: start.span,
+                            });
+                        }
+                    }
+                    if let Some(et) =
+                        infer_expr(end, None, symbols, let_targets, locals, fn_ctx, errors)
+                    {
+                        if et != VarType::Num {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Fim do intervalo em 'for' deve ser Num, recebido {:?}",
+                                    et
+                                ),
+                                span: end.span,
+                            });
+                        }
+                    }
+                    Some(VarType::Num)
                 }
-            }
-            if let Some(et) = infer_expr(end, symbols, locals, fn_ctx, errors) {
-                if et != VarType::Num {
-                    errors.push(SemanticError {
-                        message: format!(
-                            "Fim do intervalo em 'for' deve ser Num, recebido {:?}",
-                            et
-                        ),
-                        span: end.span,
-                    });
+                ForSource::Iterable(expr) => {
+                    match infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors) {
+                        Some(VarType::List(inner)) => Some(*inner),
+                        Some(other) => {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Iteração 'for' exige uma lista (list<T>) ou intervalo numérico, recebido {:?}",
+                                    other
+                                ),
+                                span: expr.span,
+                            });
+                            None
+                        }
+                        None => None,
+                    }
                 }
-            }
+            };
 
             let collides_global = symbols.vars.contains_key(var);
             let prev_local = locals.get(var).map(|v| v.kind);
@@ -541,15 +664,19 @@ fn check_stmt(
             }
 
             let inserted = if !collides_global && prev_local.is_none() {
-                locals.insert(
-                    var.clone(),
-                    LocalVarInfo {
-                        var_type: VarType::Num,
-                        mutable: false,
-                        kind: "variável de iteração de 'for'",
-                    },
-                );
-                true
+                if let Some(vt) = elem_type {
+                    locals.insert(
+                        var.clone(),
+                        LocalVarInfo {
+                            var_type: vt,
+                            mutable: false,
+                            kind: "variável de iteração de 'for'",
+                        },
+                    );
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             };
@@ -599,7 +726,15 @@ fn check_stmt(
                 });
                 return;
             };
-            if let Some(val_ty) = infer_expr(value, symbols, locals, fn_ctx, errors) {
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(expected),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) {
                 if val_ty != *expected {
                     errors.push(SemanticError {
                         message: format!(
@@ -670,6 +805,15 @@ fn check_no_locals_in_expr(
                 check_no_locals_in_expr(arg, locals, errors);
             }
         }
+        ExprKind::ListLit(elems) => {
+            for elem in elems {
+                check_no_locals_in_expr(elem, locals, errors);
+            }
+        }
+        ExprKind::Index { target, index } => {
+            check_no_locals_in_expr(target, locals, errors);
+            check_no_locals_in_expr(index, locals, errors);
+        }
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) => {}
     }
 }
@@ -689,16 +833,84 @@ fn resolve_var_type(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_mutable_target(
+    target: &str,
+    span: Span,
+    context: &str,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    if let Some(info) = locals.get(target) {
+        if !info.mutable {
+            errors.push(SemanticError {
+                message: format!(
+                    "Não é permitido usar '{}' porque '{}' é {} somente-leitura",
+                    context, target, info.kind
+                ),
+                span,
+            });
+            return None;
+        }
+        return Some(info.var_type.clone());
+    }
+
+    if fn_ctx.is_some() {
+        if symbols.vars.contains_key(target) {
+            errors.push(SemanticError {
+                message: format!(
+                    "Função pura 'fn' não pode modificar a variável global '{}' via '{}'",
+                    target, context
+                ),
+                span,
+            });
+        } else {
+            errors.push(SemanticError {
+                message: format!("Variável '{}' não declarada", target),
+                span,
+            });
+        }
+        return None;
+    }
+
+    let Some(var) = symbols.vars.get(target) else {
+        errors.push(SemanticError {
+            message: format!("Variável '{}' não declarada em vars(...)", target),
+            span,
+        });
+        return None;
+    };
+
+    if let_targets.contains(target) {
+        errors.push(SemanticError {
+            message: format!(
+                "Não é permitido usar '{}' porque '{}' é alvo de uma fórmula 'let'",
+                context, target
+            ),
+            span,
+        });
+        return None;
+    }
+
+    Some(var.var_type.clone())
+}
+
 fn check_condition(
     cond: &Condition,
     symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
     errors: &mut Vec<SemanticError>,
 ) {
     match cond {
         Condition::Expr(expr) => {
-            if let Some(ty) = infer_expr(expr, symbols, locals, fn_ctx, errors) {
+            if let Some(ty) =
+                infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors)
+            {
                 if ty != VarType::Bool {
                     errors.push(SemanticError {
                         message: format!("Condição do 'if'/'while' deve ser Bool, recebido {:?}", ty),
@@ -718,7 +930,7 @@ fn check_condition(
             let pure_fn = fn_ctx.is_some();
             let left_ty = resolve_var_type(left, symbols, locals, pure_fn);
             let right_ty = resolve_var_type(right, symbols, locals, pure_fn);
-            let val_ty = infer_expr(value, symbols, locals, fn_ctx, errors);
+            let val_ty = infer_expr(value, None, symbols, let_targets, locals, fn_ctx, errors);
 
             if left_ty.is_none() {
                 let message = if pure_fn && symbols.vars.contains_key(left) {
@@ -767,9 +979,12 @@ fn check_condition(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn infer_expr(
     expr: &Expr,
+    expected: Option<&VarType>,
     symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
     errors: &mut Vec<SemanticError>,
@@ -796,11 +1011,105 @@ fn infer_expr(
                 }
             }
         }
+        ExprKind::ListLit(elems) => {
+            if elems.is_empty() {
+                if let Some(VarType::List(inner)) = expected {
+                    return Some(VarType::List(inner.clone()));
+                }
+                errors.push(SemanticError {
+                    message: "Literal de lista vazio '[]' requer tipo esperado no contexto"
+                        .to_string(),
+                    span: expr.span,
+                });
+                return None;
+            }
+
+            let expected_elem = match expected {
+                Some(VarType::List(inner)) => Some(inner.as_ref()),
+                _ => None,
+            };
+
+            let mut first_ty: Option<VarType> = None;
+            let mut valid = true;
+
+            for elem in elems {
+                let elem_ty = infer_expr(
+                    elem,
+                    first_ty.as_ref().or(expected_elem),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                );
+                let Some(ty) = elem_ty else {
+                    valid = false;
+                    continue;
+                };
+                if matches!(ty, VarType::List(_)) {
+                    errors.push(SemanticError {
+                        message: "Listas aninhadas (list<list<T>>) não são suportadas na v0.4"
+                            .to_string(),
+                        span: elem.span,
+                    });
+                    valid = false;
+                    continue;
+                }
+                match &first_ty {
+                    None => first_ty = Some(ty),
+                    Some(ft) if *ft != ty => {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Elementos da lista devem ter o mesmo tipo: esperado {:?}, recebido {:?}",
+                                ft, ty
+                            ),
+                            span: elem.span,
+                        });
+                        valid = false;
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            if valid {
+                first_ty.map(|ty| VarType::List(Box::new(ty)))
+            } else {
+                None
+            }
+        }
+        ExprKind::Index { target, index } => {
+            let target_ty =
+                infer_expr(target, None, symbols, let_targets, locals, fn_ctx, errors);
+            if let Some(idx_ty) =
+                infer_expr(index, None, symbols, let_targets, locals, fn_ctx, errors)
+            {
+                if idx_ty != VarType::Num {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Índice de lista deve ser Num, recebido {:?}",
+                            idx_ty
+                        ),
+                        span: index.span,
+                    });
+                }
+            }
+            match target_ty {
+                Some(VarType::List(inner)) => Some(*inner),
+                Some(other) => {
+                    errors.push(SemanticError {
+                        message: format!("Indexação exige uma lista, recebido {:?}", other),
+                        span: target.span,
+                    });
+                    None
+                }
+                None => None,
+            }
+        }
         ExprKind::Unary {
             op: UnaryOp::Neg,
             expr: inner,
         } => {
-            let ty = infer_expr(inner, symbols, locals, fn_ctx, errors)?;
+            let ty = infer_expr(inner, None, symbols, let_targets, locals, fn_ctx, errors)?;
             if ty != VarType::Num {
                 errors.push(SemanticError {
                     message: format!("Operador unário '-' exige Num, recebido {:?}", ty),
@@ -814,7 +1123,7 @@ fn infer_expr(
             op: UnaryOp::Not,
             expr: inner,
         } => {
-            let ty = infer_expr(inner, symbols, locals, fn_ctx, errors)?;
+            let ty = infer_expr(inner, None, symbols, let_targets, locals, fn_ctx, errors)?;
             if ty != VarType::Bool {
                 errors.push(SemanticError {
                     message: format!("Operador unário 'not' exige Bool, recebido {:?}", ty),
@@ -825,8 +1134,8 @@ fn infer_expr(
             Some(VarType::Bool)
         }
         ExprKind::Binary { left, op, right } => {
-            let lt = infer_expr(left, symbols, locals, fn_ctx, errors)?;
-            let rt = infer_expr(right, symbols, locals, fn_ctx, errors)?;
+            let lt = infer_expr(left, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            let rt = infer_expr(right, None, symbols, let_targets, locals, fn_ctx, errors)?;
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
                     if lt == VarType::Num && rt == VarType::Num {
@@ -891,7 +1200,17 @@ fn infer_expr(
             action,
             args,
         } => check_call(
-            module, action, args, expr.span, symbols, locals, fn_ctx, errors, true,
+            module,
+            action,
+            args,
+            expr.span,
+            expected,
+            symbols,
+            let_targets,
+            locals,
+            fn_ctx,
+            errors,
+            true,
         ),
         ExprKind::FnCall { name, args } => {
             let Some(sig) = symbols.functions.get(name) else {
@@ -915,7 +1234,15 @@ fn infer_expr(
             }
 
             for (i, arg) in args.iter().enumerate() {
-                if let Some(arg_ty) = infer_expr(arg, symbols, locals, fn_ctx, errors) {
+                if let Some(arg_ty) = infer_expr(
+                    arg,
+                    sig.params.get(i),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
                     if let Some(expected_ty) = sig.params.get(i) {
                         if arg_ty != *expected_ty {
                             errors.push(SemanticError {
@@ -944,12 +1271,29 @@ fn check_call(
     action: &str,
     args: &[CallArg],
     span: Span,
+    expected: Option<&VarType>,
     symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
     errors: &mut Vec<SemanticError>,
     expect_value: bool,
 ) -> Option<VarType> {
+    if module == "list" {
+        return check_list_call(
+            action,
+            args,
+            span,
+            expected,
+            symbols,
+            let_targets,
+            locals,
+            fn_ctx,
+            errors,
+            expect_value,
+        );
+    }
+
     if fn_ctx.is_some() {
         errors.push(SemanticError {
             message: format!("Função pura 'fn' não pode chamar '{}:{}'", module, action),
@@ -962,11 +1306,11 @@ fn check_call(
     for arg in args {
         match arg {
             CallArg::Expr(e) => {
-                infer_expr(e, symbols, locals, fn_ctx, errors);
+                infer_expr(e, None, symbols, let_targets, locals, fn_ctx, errors);
             }
             CallArg::Interpolated(parts) => {
                 for p in parts {
-                    infer_expr(p, symbols, locals, fn_ctx, errors);
+                    infer_expr(p, None, symbols, let_targets, locals, fn_ctx, errors);
                 }
             }
         }
@@ -1000,6 +1344,377 @@ fn check_call(
         _ => {
             errors.push(SemanticError {
                 message: format!("Ação desconhecida 'console:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+fn expect_list_expr_arg<'a>(
+    arg: &'a CallArg,
+    action: &str,
+    span: Span,
+    errors: &mut Vec<SemanticError>,
+) -> Option<&'a Expr> {
+    match arg {
+        CallArg::Expr(e) => Some(e),
+        CallArg::Interpolated(_) => {
+            errors.push(SemanticError {
+                message: format!("Ação 'list:{}' não aceita string interpolada", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_mutable_list_arg(
+    arg: &CallArg,
+    action: &str,
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    let expr = expect_list_expr_arg(arg, action, span, errors)?;
+    let ExprKind::Ident(name) = &expr.kind else {
+        errors.push(SemanticError {
+            message: format!(
+                "Ação 'list:{}' exige um identificador de lista mutável como primeiro argumento",
+                action
+            ),
+            span: expr.span,
+        });
+        return None;
+    };
+    let target_ty = check_mutable_target(
+        name,
+        expr.span,
+        &format!("list:{}", action),
+        symbols,
+        let_targets,
+        locals,
+        fn_ctx,
+        errors,
+    )?;
+    match target_ty {
+        VarType::List(inner) => Some(*inner),
+        other => {
+            errors.push(SemanticError {
+                message: format!(
+                    "Ação 'list:{}' exige uma lista (list<T>), recebido {:?}",
+                    action, other
+                ),
+                span: expr.span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_list_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    expected: Option<&VarType>,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    let expected_list = match expected {
+        Some(VarType::List(_)) => expected,
+        _ => None,
+    };
+
+    match action {
+        "len" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!("'list:len' espera 1 argumento, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            let Some(expr) = expect_list_expr_arg(&args[0], action, span, errors) else {
+                return None;
+            };
+            if let Some(ty) = infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors) {
+                if !matches!(ty, VarType::List(_)) {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "'list:len' exige uma lista (list<T>), recebido {:?}",
+                            ty
+                        ),
+                        span: expr.span,
+                    });
+                    return None;
+                }
+            } else {
+                return None;
+            }
+            Some(VarType::Num)
+        }
+        "slice" => {
+            if args.len() != 3 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:slice' espera 3 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            let mut elem_ty = None;
+            if let Some(xs_expr) = expect_list_expr_arg(&args[0], action, span, errors) {
+                if let Some(ty) = infer_expr(
+                    xs_expr,
+                    expected_list,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
+                    match ty {
+                        VarType::List(inner) => elem_ty = Some(*inner),
+                        other => {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "'list:slice' exige uma lista (list<T>) como primeiro argumento, recebido {:?}",
+                                    other
+                                ),
+                                span: xs_expr.span,
+                            });
+                        }
+                    }
+                }
+            }
+            for (idx, label) in [(1usize, "início"), (2usize, "fim")] {
+                if let Some(bound_expr) = expect_list_expr_arg(&args[idx], action, span, errors) {
+                    if let Some(ty) = infer_expr(
+                        bound_expr,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        errors,
+                    ) {
+                        if ty != VarType::Num {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Índice de {} em 'list:slice' deve ser Num, recebido {:?}",
+                                    label, ty
+                                ),
+                                span: bound_expr.span,
+                            });
+                        }
+                    }
+                }
+            }
+            elem_ty.map(|t| VarType::List(Box::new(t)))
+        }
+        "concat" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:concat' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            let a_ty = if let Some(a_expr) = expect_list_expr_arg(&args[0], action, span, errors) {
+                match infer_expr(
+                    a_expr,
+                    expected_list,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
+                    Some(VarType::List(inner)) => Some((VarType::List(inner), a_expr.span)),
+                    Some(other) => {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "'list:concat' exige listas (list<T>), recebido {:?} no primeiro argumento",
+                                other
+                            ),
+                            span: a_expr.span,
+                        });
+                        None
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+
+            let b_expected = a_ty.as_ref().map(|(t, _)| t).or(expected_list);
+            let b_ty = if let Some(b_expr) = expect_list_expr_arg(&args[1], action, span, errors) {
+                match infer_expr(
+                    b_expr,
+                    b_expected,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
+                    Some(VarType::List(inner)) => Some((VarType::List(inner), b_expr.span)),
+                    Some(other) => {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "'list:concat' exige listas (list<T>), recebido {:?} no segundo argumento",
+                                other
+                            ),
+                            span: b_expr.span,
+                        });
+                        None
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+
+            match (a_ty, b_ty) {
+                (Some((ta, _)), Some((tb, b_span))) => {
+                    if ta != tb {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "'list:concat' exige listas do mesmo tipo: {:?} e {:?}",
+                                ta, tb
+                            ),
+                            span: b_span,
+                        });
+                        None
+                    } else {
+                        Some(ta)
+                    }
+                }
+                _ => None,
+            }
+        }
+        "push" => {
+            if expect_value {
+                errors.push(SemanticError {
+                    message: "Ação 'list:push' não retorna valor e não pode ser usada em expressão"
+                        .to_string(),
+                    span,
+                });
+            }
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:push' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            let elem_ty = check_mutable_list_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            );
+            if let Some(val_expr) = expect_list_expr_arg(&args[1], action, span, errors) {
+                if let Some(val_ty) = infer_expr(
+                    val_expr,
+                    elem_ty.as_ref(),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
+                    if let Some(expected_elem) = &elem_ty {
+                        if val_ty != *expected_elem {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Tipo incompatível em 'list:push': esperado {:?}, recebido {:?}",
+                                    expected_elem, val_ty
+                                ),
+                                span: val_expr.span,
+                            });
+                        }
+                    }
+                }
+            }
+            None
+        }
+        "clear" => {
+            if expect_value {
+                errors.push(SemanticError {
+                    message: "Ação 'list:clear' não retorna valor e não pode ser usada em expressão"
+                        .to_string(),
+                    span,
+                });
+            }
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:clear' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_mutable_list_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            );
+            None
+        }
+        "pop" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:pop' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_mutable_list_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            )
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'list:{}'", action),
                 span,
             });
             None

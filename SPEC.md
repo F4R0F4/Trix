@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.3`)
+# Trix Language Specification (`v0.4`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -124,6 +124,9 @@ Todas as variáveis de estado são declaradas dentro de `vars( ... )`, agrupadas
 | `text` | `string` | `""` |
 | `char` | `string` (1 caractere) | `""` |
 | `bool` | `boolean` | `false` |
+| `list<T>` | `Array<T>` (1D) | `[]` |
+
+> Na `v0.4`, apenas listas **unidimensionais (1D)** de tipos escalares são suportadas: `list<num>`, `list<text>`, `list<char>` e `list<bool>`. Listas aninhadas (`list<list<T>>`) estão fora de escopo nesta versão.
 
 ```trix
 vars(
@@ -138,6 +141,48 @@ vars(
 - A Trix aplica checagem estática em tempo de compilação, sem conversões implícitas silenciosas.
 - Atribuir um valor de tipo incompatível (ex.: `attribute:age = 'Arthur'` quando `age` é `num`) gera erro de compilação.
 - Uma variável só pode receber o resultado de um comando `console:read*` compatível com o seu tipo (`read` -> `text`, `readNum` -> `num`, `readChar`/`readKey` -> `char`, `readBool` -> `bool`).
+
+### 2.1 Listas Tipadas 1D (`list<T>`) (`v0.4`)
+
+- **Declaração e literais:**
+  ```trix
+  vars(
+    list<num>: scores
+    list<text>: names
+  )
+
+  main(
+    attribute:scores = [10, 20, 30]
+    attribute:names = ['Ana', 'Beto']
+  )
+  ```
+  - Literais `[a, b, c]` são homogêneos e tipados estaticamente; misturar tipos (ex.: `[1, 'a']`) gera erro semântico.
+  - O literal vazio `[]` infere seu tipo `list<T>` a partir do contexto esperado (`attribute:`, `return`, argumento de `fn`/`load:`). Fora de contexto tipado, gera erro semântico.
+- **Indexação:**
+  - **Leitura:** `scores[i]` exige `i: num` e retorna `T`.
+  - **Escrita:** `attribute:scores[i] = valor` exige `i: num` e `valor: T`. É proibida em parâmetros, variáveis de `for` e alvos de `let`.
+- **Módulo nativo síncrono `list:`** (diferente de `console:`, **não** usa `await`):
+  | Comando Trix | Tipo de retorno | Natureza | Comportamento |
+  | --- | --- | --- | --- |
+  | `list:len(xs)` | `num` | Puro | Retorna a quantidade de elementos |
+  | `list:push(xs, valor)` | — | Mutador | Adiciona `valor: T` ao final de `xs` |
+  | `list:pop(xs)` | `T` | Mutador | Remove e retorna o último elemento (`RangeError` se vazia) |
+  | `list:clear(xs)` | — | Mutador | Esvazia `xs` in-place |
+  | `list:slice(xs, inicio, fim)` | `list<T>` | Puro | Retorna nova lista com cópia de `[inicio, fim)` |
+  | `list:concat(a, b)` | `list<T>` | Puro | Retorna nova lista unindo `a` e `b` (mesmo `T`) |
+- **Erros em runtime:** acesso/escrita fora dos limites (`i < 0 || i >= xs.length || !Number.isInteger(i)`) ou `list:pop` em lista vazia lança `RangeError` explícito via helpers `_list.get`, `_list.set` e `_list.pop` (em vez de propagar `undefined` silenciosamente).
+- **Iteração no `for`:**
+  ```trix
+  for (s in scores) (
+    console:printLine('Score: ' s)
+  )
+  ```
+  - Convive com `for (i in 0..10)`. `s` tem tipo `T` inferido de `list<T>`, escopo local, somente-leitura e sem shadowing.
+- **Uso com `fn` e `let`:**
+  - `fn` pode receber `list<T>` (parâmetro somente-leitura) e retornar `list<T>` ou escalar.
+  - Operações puras (`list:len`, `xs[i]`, `list:slice`, `list:concat`) são permitidas dentro de `fn` e de fórmulas `let`.
+  - Operações mutadoras (`list:push`, `list:pop`, `list:clear` e `attribute:xs[i] = ...`) exigem `xs` mutável: dentro de `fn`, são permitidas **apenas** em `vars(...)` locais declaradas na própria função (nunca em parâmetros nem globais).
+  - Fórmulas `let` rastreiam as listas referenciadas (ex.: `let (list:len(scores) = total)`, `let (sumList(scores) = total)`) no grafo de dependências para detecção de ciclos.
 
 ## 3. Atribuição Reativa (attribute:) e Fórmulas Lazy (let)
 
@@ -241,9 +286,13 @@ while (<condicao>) (
 - `<condicao>` deve ser estritamente do tipo `bool` (aceita também comparação distribuída, ex.: `while (a or b != 0) ( ... )`). Qualquer outro tipo gera erro semântico em tempo de compilação.
 - Compila para `while (<condicao>) { ... }` em JavaScript.
 
-#### `for` (intervalo numérico)
+#### `for` (intervalo numérico e lista)
 ```trix
 for (<var> in <inicio>..<fim>) (
+  <instrucoes>
+)
+
+for (<item> in <lista>) (
   <instrucoes>
 )
 ```
@@ -379,9 +428,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.3`)
+## 8. Convenções para o Compilador (`v0.4`)
 
-- **Palavras reservadas (25):** `vars`, `num`, `text`, `char`, `bool`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
-- **Operadores especiais:** `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- **Palavras reservadas (26):** `vars`, `num`, `text`, `char`, `bool`, `list`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
+- **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.3 (planejado para versões futuras):** arrays/objetos, tratamento de exceções customizado e módulos/importações externas.
+- **Fora de escopo na v0.4 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), `struct`/objetos, tratamento de exceções customizado e módulos/importações externas.

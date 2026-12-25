@@ -218,3 +218,45 @@ load:main()
     assert!(js.contains("if (_ctrl.signal.aborted) return;"));
     assert!(js.contains("if (_cond_0) {"));
 }
+
+#[test]
+fn generates_list_runtime_operations_and_for_in_without_await() {
+    let src = r#"
+vars(
+  list<num>: scores, extra, merged, sub
+  num: first, count, popped
+)
+
+main(
+  attribute:scores = [10, 20, 30]
+  attribute:first = scores[0]
+  attribute:scores[0] = 99
+  attribute:count = list:len(scores)
+  list:push(scores, 40)
+  attribute:popped = list:pop(scores)
+  attribute:extra = [50, 60]
+  attribute:merged = list:concat(scores, extra)
+  attribute:sub = list:slice(merged, 0, 2)
+  list:clear(extra)
+  for (s in scores) (
+    console:printLine(s)
+  )
+)
+
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("const _list = {"));
+    assert!(js.contains("scores: [],"));
+    assert!(js.contains("state.scores = [10, 20, 30];"));
+    assert!(js.contains("state.first = _list.get(state.scores, 0);"));
+    assert!(js.contains("_list.set(state.scores, 0, 99);"));
+    assert!(js.contains("state.count = _list.len(state.scores);"));
+    assert!(js.contains("_list.push(state.scores, 40);"));
+    assert!(js.contains("state.popped = _list.pop(state.scores);"));
+    assert!(js.contains("state.merged = _list.concat(state.scores, state.extra);"));
+    assert!(js.contains("state.sub = _list.slice(state.merged, 0, 2);"));
+    assert!(js.contains("_list.clear(state.extra);"));
+    assert!(!js.contains("await _list."));
+    assert!(js.contains("for (const _local_s of state.scores) {"));
+}

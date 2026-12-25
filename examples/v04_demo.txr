@@ -1,0 +1,46 @@
+<> Demonstração completa da Trix v0.4: listas tipadas 1D (list<T>), módulo list:, for-in e fn com listas
+
+fn sumList(list<num>: xs) -> num (
+  vars(
+    num: acc
+  )
+  for (x in xs) (
+    attribute:acc = acc + x
+  )
+  return acc
+)
+
+vars(
+  list<num>: scores, extra, combined, sub
+  list<text>: names
+  num: total, popped
+)
+
+main(
+  let (sumList(scores) = total)
+
+  attribute:scores = [10, 20, 30]
+  attribute:names = ['Ana', 'Beto', 'Clara']
+
+  list:push(scores, 40)
+  attribute:scores[0] = 15
+  attribute:popped = list:pop(scores)
+
+  console:printLine('popped=' popped ', len=' (list:len(scores)) ', total=' total)
+
+  attribute:extra = [50, 60]
+  attribute:combined = list:concat(scores, extra)
+  attribute:sub = list:slice(combined, 1, 4)
+
+  console:printLine('combined len=' (list:len(combined)) ', sub len=' (list:len(sub)))
+
+  for (s in sub) (
+    console:printLine('sub: ' s)
+  )
+
+  for (name in names) (
+    console:printLine('name: ' name)
+  )
+)
+
+load:main()

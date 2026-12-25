@@ -12,6 +12,7 @@ pub enum TokenKind {
     Text,
     Char,
     Bool,
+    List,
     Let,
     Attribute,
     If,
@@ -39,11 +40,13 @@ pub enum TokenKind {
     StringLit(String), // 'texto'
 
     // Delimitadores e pontuação
-    LParen, // (
-    RParen, // )
-    Colon,  // :
-    Comma,  // ,
-    Pipe,   // |
+    LParen,   // (
+    RParen,   // )
+    LBracket, // [
+    RBracket, // ]
+    Colon,    // :
+    Comma,    // ,
+    Pipe,     // |
 
     // Operadores
     Assign, // =
@@ -192,6 +195,14 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     tokens.push(self.make_token(TokenKind::RParen, start, line, col));
                 }
+                '[' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::LBracket, start, line, col));
+                }
+                ']' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::RBracket, start, line, col));
+                }
                 ':' => {
                     self.advance();
                     tokens.push(self.make_token(TokenKind::Colon, start, line, col));
@@ -268,6 +279,7 @@ impl<'a> Lexer<'a> {
                         "text" => TokenKind::Text,
                         "char" => TokenKind::Char,
                         "bool" => TokenKind::Bool,
+                        "list" => TokenKind::List,
                         "let" => TokenKind::Let,
                         "attribute" => TokenKind::Attribute,
                         "if" => TokenKind::If,
@@ -653,6 +665,42 @@ mod tests {
                 TokenKind::Ident("a".into()),
                 TokenKind::Minus,
                 TokenKind::Number(1.0),
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn list_and_bracket_tokens() {
+        assert_eq!(
+            kinds("list<num>: scores = [1, 2, 3] scores[0] list:push(scores, 4)"),
+            vec![
+                TokenKind::List,
+                TokenKind::Lt,
+                TokenKind::Num,
+                TokenKind::Gt,
+                TokenKind::Colon,
+                TokenKind::Ident("scores".into()),
+                TokenKind::Assign,
+                TokenKind::LBracket,
+                TokenKind::Number(1.0),
+                TokenKind::Comma,
+                TokenKind::Number(2.0),
+                TokenKind::Comma,
+                TokenKind::Number(3.0),
+                TokenKind::RBracket,
+                TokenKind::Ident("scores".into()),
+                TokenKind::LBracket,
+                TokenKind::Number(0.0),
+                TokenKind::RBracket,
+                TokenKind::List,
+                TokenKind::Colon,
+                TokenKind::Ident("push".into()),
+                TokenKind::LParen,
+                TokenKind::Ident("scores".into()),
+                TokenKind::Comma,
+                TokenKind::Number(4.0),
                 TokenKind::RParen,
                 TokenKind::Eof,
             ]

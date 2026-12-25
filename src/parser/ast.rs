@@ -19,6 +19,7 @@ pub enum VarType {
     Text,
     Char,
     Bool,
+    List(Box<VarType>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +54,12 @@ pub struct FnDef {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ForSource {
+    Range { start: Expr, end: Expr },
+    Iterable(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     LocalVars {
         decls: Vec<VarDecl>,
@@ -60,6 +67,12 @@ pub enum Stmt {
     },
     Attribute {
         target: String,
+        value: Expr,
+        span: Span,
+    },
+    AttributeIndex {
+        target: String,
+        index: Expr,
         value: Expr,
         span: Span,
     },
@@ -100,8 +113,7 @@ pub enum Stmt {
     },
     For {
         var: String,
-        start: Expr,
-        end: Expr,
+        source: ForSource,
         body: Vec<Stmt>,
         span: Span,
     },
@@ -208,5 +220,10 @@ pub enum ExprKind {
         left: Box<Expr>,
         op: BinOp,
         right: Box<Expr>,
+    },
+    ListLit(Vec<Expr>),
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
     },
 }

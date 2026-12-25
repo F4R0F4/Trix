@@ -49,21 +49,7 @@ impl Parser {
         let mut decls = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.is_eof() {
             let start = self.peek().span.start;
-            let tok = self.advance().clone();
-            let var_type = match tok.kind {
-                TokenKind::Num => VarType::Num,
-                TokenKind::Text => VarType::Text,
-                TokenKind::Char => VarType::Char,
-                TokenKind::Bool => VarType::Bool,
-                other => {
-                    return Err(ParseError {
-                        message: format!("Tipo inválido em vars: {:?}", other),
-                        span: tok.span,
-                        line: tok.line,
-                        col: tok.col,
-                    });
-                }
-            };
+            let var_type = self.parse_var_type("Tipo inválido em vars")?;
 
             self.expect(&TokenKind::Colon, "Esperado ':' após o tipo")?;
             self.skip_newlines();
@@ -96,7 +82,7 @@ impl Parser {
 
         let params = if matches!(
             self.peek_kind(),
-            TokenKind::Num | TokenKind::Text | TokenKind::Char | TokenKind::Bool
+            TokenKind::Num | TokenKind::Text | TokenKind::Char | TokenKind::Bool | TokenKind::List
         ) {
             let params = self.parse_typed_params()?;
             self.expect(&TokenKind::RParen, "Esperado ')' fechando lista de parâmetros")?;
@@ -170,6 +156,23 @@ impl Parser {
             TokenKind::Text => Ok(VarType::Text),
             TokenKind::Char => Ok(VarType::Char),
             TokenKind::Bool => Ok(VarType::Bool),
+            TokenKind::List => {
+                self.expect(&TokenKind::Lt, "Esperado '<' após 'list'")?;
+                self.skip_newlines();
+                let inner_tok = self.peek().clone();
+                if inner_tok.kind == TokenKind::List {
+                    return Err(ParseError {
+                        message: "Listas multidimensionais ('list<list<...>>') não são suportadas na Trix v0.4".to_string(),
+                        span: inner_tok.span,
+                        line: inner_tok.line,
+                        col: inner_tok.col,
+                    });
+                }
+                let inner = self.parse_var_type("Tipo de elemento inválido em 'list<...>'")?;
+                self.skip_newlines();
+                self.expect(&TokenKind::Gt, "Esperado '>' fechando tipo 'list<...>'")?;
+                Ok(VarType::List(Box::new(inner)))
+            }
             other => Err(ParseError {
                 message: format!("{err_msg}: {:?}", other),
                 span: tok.span,
@@ -238,19 +241,36 @@ impl Parser {
                 })
             }
 
-            // attribute:alvo = expr
+            // attribute:alvo = expr  OU  attribute:alvo[idx] = expr
             TokenKind::Attribute => {
                 self.advance();
                 self.expect(&TokenKind::Colon, "Esperado ':' após 'attribute'")?;
                 let target = self.expect_ident("Esperado nome da variável")?;
-                self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
-                let value = self.parse_expr()?;
-                let end = self.previous().span.end;
-                Ok(Stmt::Attribute {
-                    target,
-                    value,
-                    span: Span { start, end },
-                })
+                if self.match_kind(&TokenKind::LBracket) {
+                    let index = self.parse_expr()?;
+                    self.expect(
+                        &TokenKind::RBracket,
+                        "Esperado ']' após índice em 'attribute:'",
+                    )?;
+                    self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
+                    let value = self.parse_expr()?;
+                    let end = self.previous().span.end;
+                    Ok(Stmt::AttributeIndex {
+                        target,
+                        index,
+                        value,
+                        span: Span { start, end },
+                    })
+                } else {
+                    self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
+                    let value = self.parse_expr()?;
+                    let end = self.previous().span.end;
+                    Ok(Stmt::Attribute {
+                        target,
+                        value,
+                        span: Span { start, end },
+                    })
+                }
             }
 
             // let (expr = target)
@@ -341,6 +361,21 @@ impl Parser {
                 let end = self.previous().span.end;
                 Ok(Stmt::Return {
                     value,
+                    span: Span { start, end },
+                })
+            }
+
+            // list:acao(...)
+            TokenKind::List if self.peek_next_is(&TokenKind::Colon) => {
+                self.advance();
+                self.expect(&TokenKind::Colon, "Esperado ':' após 'list'")?;
+                let action = self.expect_ident("Esperado ação após 'list:'")?;
+                let args = self.parse_call_args()?;
+                let end = self.previous().span.end;
+                Ok(Stmt::Call {
+                    module: "list".to_string(),
+                    action,
+                    args,
                     span: Span { start, end },
                 })
             }
@@ -461,7 +496,7 @@ impl Parser {
         })
     }
 
-    // for (var in start..end) ( stmt* )
+    // for (var in start..end) ( stmt* )  OU  for (var in iterable) ( stmt* )
     fn parse_for(&mut self) -> Result<Stmt, ParseError> {
         let start_pos = self.expect(&TokenKind::For, "Esperado 'for'")?.span.start;
         self.expect(&TokenKind::LParen, "Esperado '(' após 'for'")?;
@@ -470,19 +505,25 @@ impl Parser {
         self.skip_newlines();
         self.expect(&TokenKind::In, "Esperado 'in' após variável de 'for'")?;
         self.skip_newlines();
-        let range_start = self.parse_expr()?;
+        let first_expr = self.parse_expr()?;
         self.skip_newlines();
-        self.expect(&TokenKind::DotDot, "Esperado '..' no intervalo de 'for'")?;
-        self.skip_newlines();
-        let range_end = self.parse_expr()?;
-        self.skip_newlines();
-        self.expect(&TokenKind::RParen, "Esperado ')' após intervalo de 'for'")?;
+        let source = if self.match_kind(&TokenKind::DotDot) {
+            self.skip_newlines();
+            let range_end = self.parse_expr()?;
+            self.skip_newlines();
+            ForSource::Range {
+                start: first_expr,
+                end: range_end,
+            }
+        } else {
+            ForSource::Iterable(first_expr)
+        };
+        self.expect(&TokenKind::RParen, "Esperado ')' após fonte de iteração de 'for'")?;
         self.skip_newlines();
         let (body, end_pos) = self.parse_paren_body("for")?;
         Ok(Stmt::For {
             var,
-            start: range_start,
-            end: range_end,
+            source,
             body,
             span: Span {
                 start: start_pos,
@@ -603,7 +644,7 @@ impl Parser {
     fn is_interp_part(&self) -> bool {
         matches!(
             self.peek_kind(),
-            TokenKind::StringLit(_) | TokenKind::Ident(_) | TokenKind::LParen
+            TokenKind::StringLit(_) | TokenKind::Ident(_) | TokenKind::LParen | TokenKind::List
         )
     }
 
@@ -764,34 +805,75 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         let tok = self.peek().clone();
-        match tok.kind {
+        let mut expr = match tok.kind {
             TokenKind::Number(n) => {
                 self.advance();
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::Number(n),
                     span: tok.span,
-                })
+                }
             }
             TokenKind::StringLit(s) => {
                 self.advance();
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::StringLit(s),
                     span: tok.span,
-                })
+                }
             }
             TokenKind::True => {
                 self.advance();
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::Bool(true),
                     span: tok.span,
-                })
+                }
             }
             TokenKind::False => {
                 self.advance();
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::Bool(false),
                     span: tok.span,
-                })
+                }
+            }
+            TokenKind::LBracket => {
+                let start = self.advance().span.start;
+                self.skip_newlines();
+                let mut elems = Vec::new();
+                if !self.check(&TokenKind::RBracket) {
+                    loop {
+                        elems.push(self.parse_expr()?);
+                        self.skip_newlines();
+                        if !self.match_kind(&TokenKind::Comma) {
+                            break;
+                        }
+                        self.skip_newlines();
+                    }
+                }
+                let end = self
+                    .expect(&TokenKind::RBracket, "Esperado ']' fechando literal de lista")?
+                    .span
+                    .end;
+                Expr {
+                    kind: ExprKind::ListLit(elems),
+                    span: Span { start, end },
+                }
+            }
+            TokenKind::List if self.peek_next_is(&TokenKind::Colon) => {
+                self.advance();
+                self.expect(&TokenKind::Colon, "Esperado ':' após 'list'")?;
+                let action = self.expect_ident("Esperado ação após 'list:'")?;
+                let args = self.parse_call_args()?;
+                let end = self.previous().span.end;
+                Expr {
+                    kind: ExprKind::Call {
+                        module: "list".to_string(),
+                        action,
+                        args,
+                    },
+                    span: Span {
+                        start: tok.span.start,
+                        end,
+                    },
+                }
             }
             TokenKind::Ident(name) => {
                 self.advance();
@@ -799,7 +881,7 @@ impl Parser {
                     let action = self.expect_ident("Esperado ação após ':'")?;
                     let args = self.parse_call_args()?;
                     let end = self.previous().span.end;
-                    Ok(Expr {
+                    Expr {
                         kind: ExprKind::Call {
                             module: name,
                             action,
@@ -809,40 +891,60 @@ impl Parser {
                             start: tok.span.start,
                             end,
                         },
-                    })
+                    }
                 } else if self.check(&TokenKind::LParen) {
                     let args = self.parse_expr_list_args()?;
                     let end = self.previous().span.end;
-                    Ok(Expr {
+                    Expr {
                         kind: ExprKind::FnCall { name, args },
                         span: Span {
                             start: tok.span.start,
                             end,
                         },
-                    })
+                    }
                 } else {
-                    Ok(Expr {
+                    Expr {
                         kind: ExprKind::Ident(name),
                         span: tok.span,
-                    })
+                    }
                 }
             }
             TokenKind::LParen => {
                 let start = self.advance().span.start;
                 let inner = self.parse_expr()?;
                 let end = self.expect(&TokenKind::RParen, "Esperado ')'")?.span.end;
-                Ok(Expr {
+                Expr {
                     kind: inner.kind,
                     span: Span { start, end },
-                })
+                }
             }
-            other => Err(ParseError {
-                message: format!("Expressão inesperada: {:?}", other),
-                span: tok.span,
-                line: tok.line,
-                col: tok.col,
-            }),
+            other => {
+                return Err(ParseError {
+                    message: format!("Expressão inesperada: {:?}", other),
+                    span: tok.span,
+                    line: tok.line,
+                    col: tok.col,
+                });
+            }
+        };
+
+        while self.match_kind(&TokenKind::LBracket) {
+            let index = self.parse_expr()?;
+            let end = self
+                .expect(&TokenKind::RBracket, "Esperado ']' após índice")?
+                .span
+                .end;
+            let start = expr.span.start;
+            expr = Expr {
+                kind: ExprKind::Index {
+                    target: Box::new(expr),
+                    index: Box::new(index),
+                },
+                span: Span { start, end },
+            };
         }
+
+        Ok(expr)
     }
 
     // --- Helpers ---
@@ -931,6 +1033,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
     match stmt {
         Stmt::LocalVars { span, .. }
         | Stmt::Attribute { span, .. }
+        | Stmt::AttributeIndex { span, .. }
         | Stmt::LetFormula { span, .. }
         | Stmt::Load { span, .. }
         | Stmt::Kill { span, .. }

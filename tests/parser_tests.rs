@@ -434,3 +434,75 @@ main(
             if args.len() == 1 && matches!(&args[0], CallArg::Interpolated(parts) if parts.len() == 2)
     ));
 }
+
+#[test]
+fn parses_list_types_literals_indexing_calls_and_for_in() {
+    let src = r#"
+vars(
+  list<num>: scores
+  list<text>: names
+  num: first
+)
+
+main(
+  attribute:scores = []
+  attribute:scores = [1, 2, 3]
+  attribute:first = scores[0]
+  attribute:scores[0] = 99
+  list:push(scores, 10)
+  for (s in scores) (
+    console:printLine(s)
+  )
+)
+"#;
+    let prog = parse(src).expect("sintaxe de listas v0.4 deve fazer parse sem erros");
+    assert_eq!(prog.items.len(), 2);
+
+    let TopLevelItem::VarsBlock(decls) = &prog.items[0] else {
+        panic!("Esperado VarsBlock");
+    };
+    assert_eq!(decls[0].var_type, VarType::List(Box::new(VarType::Num)));
+    assert_eq!(decls[1].var_type, VarType::List(Box::new(VarType::Text)));
+
+    let TopLevelItem::Block(main) = &prog.items[1] else {
+        panic!("Esperado Block main");
+    };
+    assert_eq!(main.body.len(), 6);
+
+    assert!(matches!(
+        &main.body[0],
+        Stmt::Attribute { target, value, .. }
+            if target == "scores" && matches!(&value.kind, ExprKind::ListLit(elems) if elems.is_empty())
+    ));
+    assert!(matches!(
+        &main.body[1],
+        Stmt::Attribute { target, value, .. }
+            if target == "scores" && matches!(&value.kind, ExprKind::ListLit(elems) if elems.len() == 3)
+    ));
+    assert!(matches!(
+        &main.body[2],
+        Stmt::Attribute { target, value, .. }
+            if target == "first" && matches!(&value.kind, ExprKind::Index { .. })
+    ));
+    assert!(matches!(
+        &main.body[3],
+        Stmt::AttributeIndex { target, .. } if target == "scores"
+    ));
+    assert!(matches!(
+        &main.body[4],
+        Stmt::Call { module, action, args, .. }
+            if module == "list" && action == "push" && args.len() == 2
+    ));
+    assert!(matches!(
+        &main.body[5],
+        Stmt::For { var, source: ForSource::Iterable(_), body, .. }
+            if var == "s" && body.len() == 1
+    ));
+}
+
+#[test]
+fn rejects_nested_list_types() {
+    assert!(parse("vars(\n  list<list<num>>: matrix\n)").is_err());
+    assert!(parse("fn bad(list<list<text>>: m) -> num (\n  return 0\n)").is_err());
+    assert!(parse("fn badRet() -> list<list<bool>> (\n  return []\n)").is_err());
+}

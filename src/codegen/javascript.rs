@@ -166,6 +166,7 @@ fn default_value_js(var_type: &VarType) -> &'static str {
         VarType::Num => "0",
         VarType::Text | VarType::Char => "\"\"",
         VarType::Bool => "false",
+        VarType::List(_) => "[]",
     }
 }
 
@@ -194,12 +195,25 @@ fn condition_contains_call(cond: &Condition) -> bool {
 
 fn expr_contains_call(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Call { .. } => true,
+        ExprKind::Call { module, args, .. } => {
+            if module == "list" {
+                args.iter().any(|arg| match arg {
+                    CallArg::Expr(e) => expr_contains_call(e),
+                    CallArg::Interpolated(parts) => parts.iter().any(expr_contains_call),
+                })
+            } else {
+                true
+            }
+        }
         ExprKind::Unary { expr: inner, .. } => expr_contains_call(inner),
         ExprKind::Binary { left, right, .. } => {
             expr_contains_call(left) || expr_contains_call(right)
         }
         ExprKind::FnCall { args, .. } => args.iter().any(expr_contains_call),
+        ExprKind::ListLit(elems) => elems.iter().any(expr_contains_call),
+        ExprKind::Index { target, index } => {
+            expr_contains_call(target) || expr_contains_call(index)
+        }
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {
             false
         }
@@ -256,6 +270,21 @@ fn emit_stmt(
             }
             out
         }
+        Stmt::AttributeIndex {
+            target,
+            index,
+            value,
+            ..
+        } => {
+            let target_ref = var_ref(target, locals);
+            let idx_js = emit_expr(index, locals, in_block);
+            let val_js = emit_expr(value, locals, in_block);
+            let mut out = format!("{pad}_list.set({target_ref}, {idx_js}, {val_js});\n");
+            if in_block && (expr_contains_call(index) || expr_contains_call(value)) {
+                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            }
+            out
+        }
         Stmt::LetFormula { .. } => {
             // Já emitido como getter reativo em `state`
             String::new()
@@ -288,11 +317,23 @@ fn emit_stmt(
             ..
         } => {
             let call_js = emit_call_expr(module, action, args, locals, in_block);
-            let mut out = format!("{pad}await {call_js};\n");
-            if in_block {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            if module == "list" {
+                let mut out = format!("{pad}{call_js};\n");
+                let has_async_arg = args.iter().any(|arg| match arg {
+                    CallArg::Expr(e) => expr_contains_call(e),
+                    CallArg::Interpolated(parts) => parts.iter().any(expr_contains_call),
+                });
+                if in_block && has_async_arg {
+                    out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+                }
+                out
+            } else {
+                let mut out = format!("{pad}await {call_js};\n");
+                if in_block {
+                    out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+                }
+                out
             }
-            out
         }
         Stmt::Pipe { steps, .. } => {
             let mut out = String::new();
@@ -376,43 +417,68 @@ fn emit_stmt(
         }
         Stmt::For {
             var,
-            start,
-            end,
+            source,
             body,
             ..
-        } => {
-            let start_js = emit_expr(start, locals, in_block);
-            let end_js = emit_expr(end, locals, in_block);
-            let id = *loop_counter;
-            *loop_counter += 1;
-            let inner_pad = "  ".repeat(indent + 1);
-            let body_pad = "  ".repeat(indent + 2);
-            let mut out = format!("{pad}{{\n");
-            out.push_str(&format!("{inner_pad}const _end_{id} = {end_js};\n"));
-            out.push_str(&format!(
-                "{inner_pad}for (let _local_{var} = {start_js}; _local_{var} < _end_{id}; _local_{var}++) {{\n"
-            ));
-            if in_block {
-                out.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
-            }
-            let inserted = locals.insert(var.clone());
-            for s in body {
-                out.push_str(&emit_stmt(
-                    s,
-                    current_block,
-                    in_block,
-                    indent + 2,
-                    loop_counter,
-                    locals,
+        } => match source {
+            ForSource::Range { start, end } => {
+                let start_js = emit_expr(start, locals, in_block);
+                let end_js = emit_expr(end, locals, in_block);
+                let id = *loop_counter;
+                *loop_counter += 1;
+                let inner_pad = "  ".repeat(indent + 1);
+                let body_pad = "  ".repeat(indent + 2);
+                let mut out = format!("{pad}{{\n");
+                out.push_str(&format!("{inner_pad}const _end_{id} = {end_js};\n"));
+                out.push_str(&format!(
+                    "{inner_pad}for (let _local_{var} = {start_js}; _local_{var} < _end_{id}; _local_{var}++) {{\n"
                 ));
+                if in_block {
+                    out.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
+                }
+                let inserted = locals.insert(var.clone());
+                for s in body {
+                    out.push_str(&emit_stmt(
+                        s,
+                        current_block,
+                        in_block,
+                        indent + 2,
+                        loop_counter,
+                        locals,
+                    ));
+                }
+                if inserted {
+                    locals.remove(var);
+                }
+                out.push_str(&format!("{inner_pad}}}\n"));
+                out.push_str(&format!("{pad}}}\n"));
+                out
             }
-            if inserted {
-                locals.remove(var);
+            ForSource::Iterable(expr) => {
+                let expr_js = emit_expr(expr, locals, in_block);
+                let body_pad = "  ".repeat(indent + 1);
+                let mut out = format!("{pad}for (const _local_{var} of {expr_js}) {{\n");
+                if in_block {
+                    out.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
+                }
+                let inserted = locals.insert(var.clone());
+                for s in body {
+                    out.push_str(&emit_stmt(
+                        s,
+                        current_block,
+                        in_block,
+                        indent + 1,
+                        loop_counter,
+                        locals,
+                    ));
+                }
+                if inserted {
+                    locals.remove(var);
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                out
             }
-            out.push_str(&format!("{inner_pad}}}\n"));
-            out.push_str(&format!("{pad}}}\n"));
-            out
-        }
+        },
         Stmt::Break { .. } => format!("{pad}break;\n"),
         Stmt::Continue { .. } => format!("{pad}continue;\n"),
         Stmt::Return { value, .. } => {
@@ -497,7 +563,11 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
             args,
         } => {
             let call_js = emit_call_expr(module, action, args, locals, in_block);
-            format!("(await {call_js})")
+            if module == "list" {
+                call_js
+            } else {
+                format!("(await {call_js})")
+            }
         }
         ExprKind::FnCall { name, args } => {
             let emitted_args = args
@@ -506,6 +576,21 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("_fn_{name}({emitted_args})")
+        }
+        ExprKind::ListLit(elems) => {
+            let emitted = elems
+                .iter()
+                .map(|e| emit_expr(e, locals, in_block))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("[{emitted}]")
+        }
+        ExprKind::Index { target, index } => {
+            format!(
+                "_list.get({}, {})",
+                emit_expr(target, locals, in_block),
+                emit_expr(index, locals, in_block)
+            )
         }
         ExprKind::Binary { left, op, right } => {
             let op_js = match op {
@@ -668,5 +753,31 @@ const _console = {
     });
   },
   close() { _rl.close(); },
+};
+
+const _list = {
+  get(arr, idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+      throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
+    }
+    return arr[idx];
+  },
+  set(arr, idx, val) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+      throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
+    }
+    arr[idx] = val;
+  },
+  len(arr) { return arr.length; },
+  push(arr, val) { arr.push(val); },
+  pop(arr) {
+    if (arr.length === 0) {
+      throw new RangeError("Cannot pop from empty list");
+    }
+    return arr.pop();
+  },
+  clear(arr) { arr.length = 0; },
+  slice(arr, start, end) { return arr.slice(start, end); },
+  concat(a, b) { return a.concat(b); },
 };
 "#;

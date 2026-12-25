@@ -146,6 +146,15 @@ fn collect_expr_idents(expr: &Expr, out: &mut HashSet<String>) {
                 collect_expr_idents(arg, out);
             }
         }
+        ExprKind::ListLit(elems) => {
+            for elem in elems {
+                collect_expr_idents(elem, out);
+            }
+        }
+        ExprKind::Index { target, index } => {
+            collect_expr_idents(target, out);
+            collect_expr_idents(index, out);
+        }
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) => {}
     }
 }

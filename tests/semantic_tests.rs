@@ -703,3 +703,268 @@ fn badMut(num: x) -> num (
 "#;
     assert!(analyze_src(mutate_param).is_err());
 }
+
+#[test]
+fn accepts_valid_lists_module_for_in_fn_and_let() {
+    let src = r#"
+fn emptyNums() -> list<num> (
+  return []
+)
+
+fn sumList(list<num>: xs) -> num (
+  vars(
+    num: acc
+  )
+  for (x in xs) (
+    attribute:acc = acc + x
+  )
+  return acc
+)
+
+fn buildDoubled(list<num>: xs) -> list<num> (
+  vars(
+    list<num>: out
+  )
+  attribute:out = []
+  for (x in xs) (
+    list:push(out, x * 2)
+  )
+  attribute:out[0] = 99
+  return out
+)
+
+vars(
+  list<num>: scores, extra, merged, sub, emptyRes
+  list<text>: names
+  list<bool>: flags
+  num: first, popped, total, count
+)
+
+main(
+  let (list:len(scores) = count)
+  let (sumList(scores) = total)
+
+  attribute:scores = []
+  attribute:scores = [10, 20, 30]
+  attribute:names = ['Ana', 'Beto']
+  attribute:flags = [true, false]
+
+  attribute:first = scores[0]
+  attribute:scores[0] = 99
+  list:push(scores, 40)
+  attribute:popped = list:pop(scores)
+
+  attribute:extra = list:concat(scores, [])
+  attribute:merged = list:concat(scores, extra)
+  attribute:sub = list:slice(merged, 0, 2)
+  attribute:emptyRes = emptyNums()
+  attribute:extra = buildDoubled([])
+
+  for (s in scores) (
+    console:printLine(s)
+  )
+
+  list:clear(extra)
+  console:printLine('count=' count ', total=' total ', first=' first ', popped=' popped)
+)
+
+load:main()
+"#;
+    let ctx = analyze_src(src).expect("operações válidas de list<T> v0.4 devem passar");
+    assert!(ctx.let_deps["count"].contains("scores"));
+    assert!(ctx.let_deps["total"].contains("scores"));
+}
+
+#[test]
+fn rejects_invalid_list_literals_and_indexing() {
+    // [] sem contexto tipado
+    let empty_no_ctx_for = "main(\n  for (x in []) (\n    console:printLine(x)\n  )\n)";
+    assert!(analyze_src(empty_no_ctx_for).is_err());
+
+    let empty_no_ctx_len = "vars(\n  num: n\n)\nmain(\n  attribute:n = list:len([])\n)";
+    assert!(analyze_src(empty_no_ctx_len).is_err());
+
+    let empty_no_ctx_print = "main(\n  console:printLine([])\n)";
+    assert!(analyze_src(empty_no_ctx_print).is_err());
+
+    // Literal misto [1, 'a']
+    let mixed = "vars(\n  list<num>: xs\n)\nmain(\n  attribute:xs = [1, 'a']\n)";
+    assert!(analyze_src(mixed).is_err());
+
+    // Índice não-num na leitura
+    let bad_read_idx = "vars(\n  list<num>: scores\n  num: x\n)\nmain(\n  attribute:x = scores['a']\n)";
+    assert!(analyze_src(bad_read_idx).is_err());
+
+    // Índice não-num na escrita
+    let bad_write_idx = "vars(\n  list<num>: scores\n)\nmain(\n  attribute:scores[true] = 99\n)";
+    assert!(analyze_src(bad_write_idx).is_err());
+
+    // Valor de tipo errado na escrita por índice
+    let bad_write_val = "vars(\n  list<num>: scores\n)\nmain(\n  attribute:scores[0] = 'nope'\n)";
+    assert!(analyze_src(bad_write_val).is_err());
+}
+
+#[test]
+fn rejects_illegal_list_mutations_and_void_list_calls_in_expr() {
+    // list:push em parâmetro de fn
+    let push_fn_param = r#"
+fn badPush(list<num>: xs) -> num (
+  list:push(xs, 1)
+  return 0
+)
+"#;
+    assert!(analyze_src(push_fn_param).is_err());
+
+    // list:pop em parâmetro de fn
+    let pop_fn_param = r#"
+fn badPop(list<num>: xs) -> num (
+  return list:pop(xs)
+)
+"#;
+    assert!(analyze_src(pop_fn_param).is_err());
+
+    // list:clear em parâmetro de fn
+    let clear_fn_param = r#"
+fn badClear(list<num>: xs) -> num (
+  list:clear(xs)
+  return 0
+)
+"#;
+    assert!(analyze_src(clear_fn_param).is_err());
+
+    // attribute:xs[0] = ... em parâmetro de fn
+    let index_fn_param = r#"
+fn badIdx(list<num>: xs) -> num (
+  attribute:xs[0] = 42
+  return 0
+)
+"#;
+    assert!(analyze_src(index_fn_param).is_err());
+
+    // Mutação de parâmetro de bloco
+    let push_block_param = r#"
+worker(list<num>: xs)(
+  list:push(xs, 1)
+)
+"#;
+    assert!(analyze_src(push_block_param).is_err());
+
+    let index_block_param = r#"
+worker(list<num>: xs)(
+  attribute:xs[0] = 1
+)
+"#;
+    assert!(analyze_src(index_block_param).is_err());
+
+    // Mutação de lista global dentro de fn
+    let mutate_global_in_fn = r#"
+vars(
+  list<num>: scores
+)
+fn badGlobal() -> num (
+  list:push(scores, 1)
+  return 0
+)
+"#;
+    assert!(analyze_src(mutate_global_in_fn).is_err());
+
+    let index_global_in_fn = r#"
+vars(
+  list<num>: scores
+)
+fn badGlobalIdx() -> num (
+  attribute:scores[0] = 1
+  return 0
+)
+"#;
+    assert!(analyze_src(index_global_in_fn).is_err());
+
+    // list:push e list:clear em posição de expressão
+    let push_in_expr = r#"
+vars(
+  list<num>: scores
+  num: r
+)
+main(
+  attribute:r = list:push(scores, 1)
+)
+"#;
+    assert!(analyze_src(push_in_expr).is_err());
+
+    let clear_in_expr = r#"
+vars(
+  list<num>: scores
+  num: r
+)
+main(
+  attribute:r = list:clear(scores)
+)
+"#;
+    assert!(analyze_src(clear_in_expr).is_err());
+}
+
+#[test]
+fn rejects_list_concat_mismatch_for_in_non_list_and_let_cycles() {
+    // list:concat com tipos diferentes
+    let concat_mismatch = r#"
+vars(
+  list<num>: nums
+  list<text>: texts
+  list<num>: out
+)
+main(
+  attribute:out = list:concat(nums, texts)
+)
+"#;
+    assert!(analyze_src(concat_mismatch).is_err());
+
+    // for (x in numVar)
+    let for_non_list = r#"
+vars(
+  num: numVar
+)
+main(
+  for (x in numVar) (
+    console:printLine(x)
+  )
+)
+"#;
+    assert!(analyze_src(for_non_list).is_err());
+
+    // Ciclo em let via list:len
+    let cycle_len = r#"
+vars(
+  list<num>: scores
+  num: n
+)
+main(
+  let ([n] = scores)
+  let (list:len(scores) = n)
+)
+"#;
+    let errs_len = analyze_src(cycle_len).unwrap_err();
+    assert!(errs_len.iter().any(|e| e.message.contains("Ciclo")));
+
+    // Ciclo em let via fn com lista
+    let cycle_fn = r#"
+fn sumList(list<num>: xs) -> num (
+  vars(
+    num: acc
+  )
+  for (x in xs) (
+    attribute:acc = acc + x
+  )
+  return acc
+)
+vars(
+  list<num>: scores
+  num: total
+)
+main(
+  let ([total] = scores)
+  let (sumList(scores) = total)
+)
+"#;
+    let errs_fn = analyze_src(cycle_fn).unwrap_err();
+    assert!(errs_fn.iter().any(|e| e.message.contains("Ciclo")));
+}
