@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.7`)
+# Trix Language Specification (`v0.8`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -271,7 +271,7 @@ Declara uma fórmula lazy e reativa da esquerda para a direita.
 - Não é calculada no momento da declaração.
 - É avaliada automaticamente sempre que `destino` for lido.
 - **Alvo único e somente-leitura:** cada variável pode ser destino de no máximo uma fórmula `let` em todo o programa e não pode ser reatribuída via `attribute:`.
-- **Escopo de declaração:** fórmulas `let` não podem ser declaradas dentro de blocos `if`/`else` ou loops (`while`/`for`); devem ser declaradas no topo ou diretamente no corpo de um bloco.
+- **Escopo de declaração:** fórmulas `let` não podem ser declaradas dentro de blocos `if`/`else`, loops (`while`/`for`) ou `try`/`catch`; devem ser declaradas no topo ou diretamente no corpo de um bloco.
 - **Dependências em cadeia:** uma fórmula `let` pode depender de variáveis simples ou de outras fórmulas `let`.
 - **Detecção de ciclos:** dependências circulares (ex.: `let (b + 1 = a)` e `let (a + 1 = b)`) devem gerar erro semântico em tempo de compilação, evitando recursão infinita em runtime.
 - **Divisão e resto por zero (`/` e `%`):** seguem a semântica IEEE 754 do JavaScript (`Infinity`, `-Infinity` ou `NaN`, com `%` preservando o sinal do dividendo), a menos que sejam validados explicitamente no código.
@@ -385,6 +385,48 @@ for (<item> in <lista>) (
 for (i in 0..5) (
   if i % 2 == 0 then continue
   console:printLine('Ímpar: ' i)
+)
+```
+
+### 4.5 Tratamento de Erros: `try`, `catch` e `throw` (`v0.8`)
+
+Permite capturar erros de runtime (`RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse`, falhas de `file:` em blocos) e lançar erros customizados de forma segura e tipada:
+
+```trix
+try (
+  <instrucoes>
+) catch (err) (
+  <instrucoes>
+)
+
+throw 'mensagem de erro'
+```
+
+- **Sintaxe e tipagem:**
+  - `throw <expr>` exige `<expr>` do tipo `text` e compila para `throw new Error(<expr>);`.
+  - No `catch (err)`, a variável `err` tem tipo `text`, escopo local exclusivo ao corpo do `catch`, é **somente-leitura** (`attribute:err = ...` é proibido) e **não permite shadowing** (não pode colidir com `vars` globais, parâmetros, `vars` locais, `for` ou `catch` envolvente).
+  - Em JavaScript, a captura extrai a mensagem via `raw instanceof Error ? raw.message : String(raw)`.
+- **Escopo e pureza:**
+  - `try`/`catch` e `throw` são permitidos tanto em blocos quanto em funções puras `fn`.
+  - Assim como em `if`/`while`/`for`, é proibido declarar `let` ou `vars(...)` local dentro de `try` ou `catch`.
+- **Retorno garantido em `fn` (`stmts_always_return`):**
+  - `throw <expr>` encerra incondicionalmente o caminho de execução (conta como caminho encerrado para retorno garantido).
+  - Um `try`/`catch` garante retorno se e somente se **ambos** os ramos (`try` e `catch`) garantirem `return` ou `throw`.
+- **Interação com `AbortController` em blocos:**
+  - Dentro de blocos, a primeira instrução emitida no `catch` é `if (_ctrl.signal.aborted) return;`, garantindo que cancelamentos cooperativos disparados por `kill:` nunca sejam tratados como erro comum.
+
+```trix
+fn requirePositive(num: x) -> num (
+  if x <= 0 then throw 'valor deve ser positivo'
+  return x
+)
+
+main(
+  try (
+    console:printLine('ok=' (requirePositive(-1)))
+  ) catch (err) (
+    console:printLine('erro capturado: ' err)
+  )
 )
 ```
 
@@ -506,6 +548,7 @@ Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`ma
 - **Tipagem estática de `json:parse(raw)`:**
   - Exige um tipo esperado `T` no contexto (`attribute:`, `return`, `let`, argumento de `fn`/`load:`). Fora de contexto tipado, gera erro semântico em tempo de compilação (não existe tipo `any` solto).
   - O compilador gera `_json.parse(raw, <schema>)` usando a estrutura estática de `T` (escalares, `list<T>` e campos de `struct` recursivamente). Em runtime, valida o resultado de `JSON.parse(raw)` contra `<schema>` e lança `TypeError` se não corresponder a `T` (ou `SyntaxError` se o JSON for inválido).
+  - Para `struct`, `json:parse` valida todos os campos obrigatórios e ignora campos extras presentes no JSON.
 
 #### `file:` (assíncrono e impuro — proibido em `fn` e `let`)
 Usa `node:fs/promises` com `await`, propagação de `_ctrl.signal` (`AbortController`) e checagem cooperativa `if (_ctrl.signal.aborted) return;` em blocos:
@@ -575,9 +618,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.7`)
+## 8. Convenções para o Compilador (`v0.8`)
 
-- **Palavras reservadas (28):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.7 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), tratamento de exceções customizado e interop direta com pacotes npm externos.
+- **Fora de escopo na v0.8 (planejado para versões futuras):** `http:` / `time:` (`v0.9`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.

@@ -347,3 +347,65 @@ load:main()
     assert!(js.contains("state.content = (await _file.read(\"/tmp/trix_cg.json\", _ctrl.signal));"));
     assert!(js.contains("if (_ctrl.signal.aborted) return;"));
 }
+
+#[test]
+fn generates_try_catch_throw_and_async_while_abort() {
+    let src = r#"
+fn safeVal(num: x) -> num (
+  try (
+    if x <= 0 then throw 'neg'
+    return x
+  ) catch (err) (
+    return text:len(err)
+  )
+)
+
+vars(
+  num: v
+)
+
+main(
+  try (
+    attribute:v = safeVal(-1)
+  ) catch (err) (
+    console:printLine('err: ' err)
+  )
+  while (console:readBool('? ')) (
+    console:printLine('loop')
+  )
+)
+
+load:main()
+"#;
+    let js = compile(src);
+
+    // throw new Error(...)
+    assert!(js.contains("throw new Error(\"neg\");"));
+
+    // Separa trecho da fn pura e do bloco main
+    let fn_start = js.find("function _fn_safeVal(").expect("fn _fn_safeVal");
+    let block_start = js.find("async function _block_main(").expect("block _block_main");
+    let fn_js = &js[fn_start..block_start];
+    let block_js = &js[block_start..];
+
+    // catch na fn pura: try { ... } catch (_raw_err_...) sem _ctrl.signal.aborted
+    assert!(fn_js.contains("try {"));
+    assert!(fn_js.contains("} catch (_raw_err_"));
+    assert!(fn_js.contains("instanceof Error ?"));
+    assert!(fn_js.contains(": String(_raw_err_"));
+    assert!(!fn_js.contains("_ctrl.signal.aborted"));
+
+    // catch no bloco: try { ... } catch (_raw_err_...) COM if (_ctrl.signal.aborted) return;
+    assert!(block_js.contains("try {"));
+    assert!(block_js.contains("} catch (_raw_err_"));
+    assert!(block_js.contains("if (_ctrl.signal.aborted) return;"));
+    assert!(block_js.contains("instanceof Error ?"));
+    assert!(block_js.contains(": String(_raw_err_"));
+
+    // while com condição assíncrona emite if (_ctrl.signal.aborted) return; logo após fechar }
+    let while_pos = block_js
+        .find("while ((await _console.readBool(\"? \", _ctrl.signal))) {")
+        .expect("while async");
+    let after_while = &block_js[while_pos..];
+    assert!(after_while.contains("}\n    if (_ctrl.signal.aborted) return;"));
+}

@@ -80,7 +80,7 @@ fn collect_stmt(
             if in_restricted_scope {
                 errors.push(SemanticError {
                     message: format!(
-                        "Fórmula 'let (... = {})' não pode ser declarada dentro de 'if'/'else' ou loops ('while'/'for')",
+                        "Fórmula 'let (... = {})' não pode ser declarada dentro de 'if'/'else', loops ('while'/'for') ou 'try'/'catch'",
                         target
                     ),
                     span: *span,
@@ -117,6 +117,14 @@ fn collect_stmt(
         }
         Stmt::While { body, .. } | Stmt::For { body, .. } => {
             collect_stmts(body, true, deps, spans, errors);
+        }
+        Stmt::TryCatch {
+            try_body,
+            catch_body,
+            ..
+        } => {
+            collect_stmts(try_body, true, deps, spans, errors);
+            collect_stmts(catch_body, true, deps, spans, errors);
         }
         _ => {}
     }

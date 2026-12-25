@@ -149,6 +149,16 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    TryCatch {
+        try_body: Vec<Stmt>,
+        err_var: String,
+        catch_body: Vec<Stmt>,
+        span: Span,
+    },
+    Throw {
+        value: Expr,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

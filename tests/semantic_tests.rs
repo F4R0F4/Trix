@@ -1476,3 +1476,213 @@ fn badGlobalPush() -> num (
 "#;
     assert!(analyze_src(push_global_path_in_fn).is_err());
 }
+
+#[test]
+fn accepts_valid_try_catch_throw_and_definite_return() {
+    let src = r#"
+fn requirePositive(num: x) -> num (
+  if x <= 0 then
+    throw 'neg'
+  else
+    return x
+  end
+)
+
+fn safePositive(num: x) -> num (
+  try (
+    return requirePositive(x)
+  ) catch (err) (
+    return text:len(err)
+  )
+)
+
+vars(
+  num: res
+)
+
+main(
+  try (
+    attribute:res = safePositive(-3)
+    if res < 0 then throw 'impossivel'
+  ) catch (err) (
+    console:printLine('erro: ' err)
+  )
+)
+
+load:main()
+"#;
+    analyze_src(src).expect("try/catch/throw válidos em blocos e fn pura devem passar");
+}
+
+#[test]
+fn rejects_invalid_try_catch_and_throw() {
+    // throw com tipo não-text
+    assert!(analyze_src("main(\n  throw 42\n)").is_err());
+    assert!(analyze_src("fn bad() -> num (\n  throw true\n)").is_err());
+
+    // attribute:err = ... (variável de catch é somente-leitura)
+    let mutate_err = r#"
+main(
+  try (
+    throw 'boom'
+  ) catch (err) (
+    attribute:err = 'mutated'
+  )
+)
+"#;
+    let errs = analyze_src(mutate_err).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("somente-leitura")));
+
+    // shadowing de err com variável global
+    let shadow_global = r#"
+vars(
+  text: err
+)
+main(
+  try (
+    throw 'x'
+  ) catch (err) (
+    console:printLine(err)
+  )
+)
+"#;
+    assert!(analyze_src(shadow_global).is_err());
+
+    // shadowing de err com parâmetro de bloco
+    let shadow_param = r#"
+worker(text: err)(
+  try (
+    throw 'x'
+  ) catch (err) (
+    console:printLine(err)
+  )
+)
+"#;
+    assert!(analyze_src(shadow_param).is_err());
+
+    // shadowing de err com vars local
+    let shadow_local = r#"
+main(
+  vars(
+    text: err
+  )
+  try (
+    throw 'x'
+  ) catch (err) (
+    console:printLine(err)
+  )
+)
+"#;
+    assert!(analyze_src(shadow_local).is_err());
+
+    // shadowing de err com variável de for
+    let shadow_for = r#"
+main(
+  for (err in 0..2) (
+    try (
+      throw 'x'
+    ) catch (err) (
+      console:printLine(err)
+    )
+  )
+)
+"#;
+    assert!(analyze_src(shadow_for).is_err());
+
+    // shadowing de err com catch externo
+    let shadow_outer_catch = r#"
+main(
+  try (
+    throw 'outer'
+  ) catch (err) (
+    try (
+      throw 'inner'
+    ) catch (err) (
+      console:printLine(err)
+    )
+  )
+)
+"#;
+    assert!(analyze_src(shadow_outer_catch).is_err());
+
+    // let dentro de try e dentro de catch
+    let let_in_try = r#"
+vars(
+  num: a, b
+)
+main(
+  try (
+    let (a + 1 = b)
+  ) catch (err) (
+    console:printLine(err)
+  )
+)
+"#;
+    assert!(analyze_src(let_in_try).is_err());
+
+    let let_in_catch = r#"
+vars(
+  num: a, b
+)
+main(
+  try (
+    attribute:a = 1
+  ) catch (err) (
+    let (a + 1 = b)
+  )
+)
+"#;
+    assert!(analyze_src(let_in_catch).is_err());
+
+    // vars local dentro de try e dentro de catch
+    let vars_in_try = r#"
+main(
+  try (
+    vars(
+      num: x
+    )
+  ) catch (err) (
+    console:printLine(err)
+  )
+)
+"#;
+    assert!(analyze_src(vars_in_try).is_err());
+
+    let vars_in_catch = r#"
+main(
+  try (
+    console:printLine('ok')
+  ) catch (err) (
+    vars(
+      num: x
+    )
+  )
+)
+"#;
+    assert!(analyze_src(vars_in_catch).is_err());
+
+    // fn com try/catch onde apenas um ramo retorna (sem retorno garantido)
+    let only_try_returns = r#"
+fn halfTry(num: x) -> num (
+  try (
+    return x
+  ) catch (err) (
+    vars(
+      num: ignored
+    )
+  )
+)
+"#;
+    assert!(analyze_src(only_try_returns).is_err());
+
+    let only_catch_returns = r#"
+fn halfCatch(num: x) -> num (
+  try (
+    if x < 0 then throw 'neg'
+  ) catch (err) (
+    return 0
+  )
+)
+"#;
+    assert!(analyze_src(only_catch_returns).is_err());
+}

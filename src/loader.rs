@@ -249,6 +249,8 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::For { span, .. }
         | Stmt::Break { span }
         | Stmt::Continue { span }
-        | Stmt::Return { span, .. } => *span,
+        | Stmt::Return { span, .. }
+        | Stmt::TryCatch { span, .. }
+        | Stmt::Throw { span, .. } => *span,
     }
 }

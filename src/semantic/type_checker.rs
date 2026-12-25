@@ -932,6 +932,106 @@ fn check_stmt(
                 }
             }
         }
+
+        Stmt::Throw { value, .. } => {
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(&VarType::Text),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                false,
+                json_parse_types,
+                errors,
+            ) {
+                if val_ty != VarType::Text {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "'throw' exige uma expressão do tipo Text, recebido {:?}",
+                            val_ty
+                        ),
+                        span: value.span,
+                    });
+                }
+            }
+        }
+
+        Stmt::TryCatch {
+            try_body,
+            err_var,
+            catch_body,
+            span,
+        } => {
+            for s in try_body {
+                check_stmt(
+                    s,
+                    symbols,
+                    let_targets,
+                    loop_depth,
+                    in_block,
+                    true,
+                    fn_ctx,
+                    locals,
+                    json_parse_types,
+                    errors,
+                );
+            }
+
+            let collides_global = symbols.vars.contains_key(err_var);
+            let prev_local = locals.get(err_var).map(|v| v.kind);
+            if collides_global {
+                errors.push(SemanticError {
+                    message: format!(
+                        "Variável de erro '{}' do 'catch' não pode ter o mesmo nome de uma variável global",
+                        err_var
+                    ),
+                    span: *span,
+                });
+            }
+            if let Some(kind) = prev_local {
+                errors.push(SemanticError {
+                    message: format!(
+                        "Variável de erro '{}' do 'catch' colide com {} já declarada no escopo",
+                        err_var, kind
+                    ),
+                    span: *span,
+                });
+            }
+
+            let inserted = if !collides_global && prev_local.is_none() {
+                locals.insert(
+                    err_var.clone(),
+                    LocalVarInfo {
+                        var_type: VarType::Text,
+                        mutable: false,
+                        kind: "variável de erro do 'catch'",
+                    },
+                );
+                true
+            } else {
+                false
+            };
+
+            for s in catch_body {
+                check_stmt(
+                    s,
+                    symbols,
+                    let_targets,
+                    loop_depth,
+                    in_block,
+                    true,
+                    fn_ctx,
+                    locals,
+                    json_parse_types,
+                    errors,
+                );
+            }
+
+            if inserted {
+                locals.remove(err_var);
+            }
+        }
     }
 }
 
@@ -941,7 +1041,12 @@ fn stmts_always_return(stmts: &[Stmt]) -> bool {
 
 fn stmt_always_return(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Return { .. } => true,
+        Stmt::Return { .. } | Stmt::Throw { .. } => true,
+        Stmt::TryCatch {
+            try_body,
+            catch_body,
+            ..
+        } => stmts_always_return(try_body) && stmts_always_return(catch_body),
         Stmt::If {
             then_body,
             else_body: Some(else_stmts),
@@ -1288,7 +1393,7 @@ fn infer_expr(
                 };
                 if matches!(ty, VarType::List(_)) {
                     errors.push(SemanticError {
-                        message: "Listas aninhadas (list<list<T>>) não são suportadas na v0.4"
+                        message: "Listas aninhadas (list<list<T>>) não são suportadas"
                             .to_string(),
                         span: elem.span,
                     });

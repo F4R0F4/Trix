@@ -765,3 +765,47 @@ load:main()
     let invalid = "main(\n  import './a.txr'\n)";
     assert!(parse(invalid).is_err());
 }
+
+#[test]
+fn parses_try_catch_and_throw() {
+    let src = r#"
+fn checkPositive(num: x) -> num (
+  if x <= 0 then throw 'neg'
+  return x
+)
+
+main(
+  try (
+    console:printLine('ok=' (checkPositive(-1)))
+  ) catch (err) (
+    console:printLine('erro: ' err)
+  )
+)
+"#;
+    let prog = parse(src).expect("try/catch e throw v0.8 devem fazer parse sem erros");
+    assert_eq!(prog.items.len(), 2);
+
+    let TopLevelItem::FnDef(f) = &prog.items[0] else {
+        panic!("Esperado FnDef checkPositive");
+    };
+    assert!(matches!(
+        &f.body[0],
+        Stmt::If { then_body, .. }
+            if then_body.len() == 1
+                && matches!(
+                    &then_body[0],
+                    Stmt::Throw { value, .. }
+                        if matches!(&value.kind, ExprKind::StringLit(s) if s == "neg")
+                )
+    ));
+
+    let TopLevelItem::Block(main) = &prog.items[1] else {
+        panic!("Esperado Block main");
+    };
+    assert_eq!(main.body.len(), 1);
+    assert!(matches!(
+        &main.body[0],
+        Stmt::TryCatch { try_body, err_var, catch_body, .. }
+            if err_var == "err" && try_body.len() == 1 && catch_body.len() == 1
+    ));
+}

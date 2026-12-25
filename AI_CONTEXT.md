@@ -1,4 +1,4 @@
-# Contexto do Projeto — Trix (`.txr`) v0.7
+# Contexto do Projeto — Trix (`.txr`) v0.8
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
@@ -8,7 +8,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.7.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.8.0`
 - **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -20,6 +20,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Registros tipados (`struct`), construtores nomeados (`Nome(campo = val)`) e padrão (`Nome()`), acesso/escrita encadeada de campos (`.`) e `list<Struct>`.
   - Biblioteca padrão (Stdlib) tipada: `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `file:` (assíncrono sobre `node:fs/promises` com `AbortController`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo e emissão em bundle único `.mjs`.
+  - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -28,22 +29,27 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test`:** **95/95 testes passando**, **0 erros**, **0 warnings**:
+- **`cargo test`:** **100/100 testes passando**, **0 erros**, **0 warnings**:
   - `src/diagnostics.rs` (`diagnostics::tests`): **3/3 ok**
-  - `src/lexer.rs` (`lexer::tests`): **13/13 ok**
-  - `tests/parser_tests.rs`: **20/20 ok**
+  - `src/lexer.rs` (`lexer::tests`): **14/14 ok**
+  - `tests/parser_tests.rs`: **21/21 ok**
   - `tests/loader_tests.rs`: **6/6 ok**
-  - `tests/semantic_tests.rs`: **41/41 ok**
-  - `tests/codegen_tests.rs`: **12/12 ok**
-- **Recursos `v0.7` implementados e validados no Node.js:**
-  - **Módulos e `import` (`src/loader.rs`):** `import './caminho.txr'` apenas no nível superior (`TopLevelItem::Import`), resolução relativa ao arquivo atual e canonicalização de caminho.
-  - **Grafo transitivo, diamante e ciclos:** DFS de 3 cores (`Visiting`/`Visited`) deduplica diamantes automaticamente, rejeita ciclos diretos/indiretos exibindo a cadeia (`a.txr -> b.txr -> a.txr`), rejeita arquivos inexistentes e proíbe instruções executáveis de topo (`TopLevelItem::Stmt`) em arquivos importados.
-  - **Diagnósticos multi-arquivo (`SourceMap` + `base_offset`):** `Lexer::new_with_offset(source, base_offset)` e `SourceMap` com gap de `+1` byte garantem spans globais únicos entre arquivos (inclusive em `ctx.json_parse_types`), formatando erros léxicos, sintáticos e semânticos com `{arquivo}:{linha}:{coluna}` e trecho `^~~~`.
-  - **Bundle único `.mjs`:** `load_program` mescla as declarações em ordem topológica (dependências antes do arquivo de entrada) e o codegen gera um único arquivo `.mjs` autocontido.
-  - **Demo multi-arquivo e documentação:** `examples/v07_multi/` (`common.txr`, `math_utils.txr`, `models/user.txr`, `main.txr`) adicionado; `Cargo.toml`, `README.md` e `AI_CONTEXT.md` atualizados para `v0.7.0`.
-- **Recursos `v0.6`, `v0.5`, `v0.4`, `v0.3` e `v0.2` preservados sem regressão:**
-  - Stdlib `math:`, `text:`, `json:` (tipado com validação de schema) e `file:` (`node:fs/promises` + `AbortController`), polish `list:` em caminhos mutáveis de `struct`/lista, registros tipados (`struct`), acesso/escrita de campos (`.`), fábricas `_default_*`, `list<Struct>`, listas tipadas 1D (`list<T>`), módulo síncrono `list:`, indexação segura (`RangeError`), `for-in` sobre listas, funções puras (`fn` / `return` / `->`), cancelamento real de `kill:` (`AbortController`), operadores `not` e `%`, loops `while`/`for` com `break`/`continue`, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + trecho `^~~~`, CLI `trix run`, e blocos com parâmetros + escopo local.
+  - `tests/semantic_tests.rs`: **43/43 ok**
+  - `tests/codegen_tests.rs`: **13/13 ok**
+- **Recursos `v0.8` implementados e validados no Node.js:**
+  - **Tratamento de erros (`try` / `catch` / `throw`):**
+    - `TokenKind::{Try, Catch, Throw}` (31 palavras reservadas), `Stmt::TryCatch` e `Stmt::Throw`.
+    - `throw <expr>` exige `text` e compila para `throw new Error(<expr>);`.
+    - `catch (err)` cria variável local `err: text` somente-leitura, sem shadowing (globais, parâmetros, `vars` locais, `for` ou `catch` envolvente), extraindo a mensagem via `raw instanceof Error ? raw.message : String(raw)`.
+    - Permitido em blocos e em funções puras `fn`; proíbe `let` e `vars(...)` local dentro de `try`/`catch`.
+    - Retorno garantido (`stmts_always_return`): `throw` encerra o caminho incondicionalmente e `try`/`catch` garante retorno se e somente se ambos os ramos garantirem `return`/`throw`.
+    - Interação com `AbortController`: em blocos, o `catch` emite `if (_ctrl.signal.aborted) return;` como primeira instrução (ausente em `fn` pura).
+  - **Polish `while` assíncrono:** `Stmt::While` com condição assíncrona em blocos emite `if (_ctrl.signal.aborted) return;` logo após o fechamento `}`.
+  - **Demo e documentação:** `examples/v08_demo.txr` adicionado; `Cargo.toml`, `README.md`, `SPEC.md` e `AI_CONTEXT.md` atualizados para `v0.8.0`.
+- **Recursos `v0.7`, `v0.6`, `v0.5`, `v0.4`, `v0.3` e `v0.2` preservados sem regressão:**
+  - Módulos multi-arquivo (`import` transitivo, diamante deduplicado, detecção de ciclos, `SourceMap` multi-arquivo, bundle único `.mjs`), Stdlib `math:`, `text:`, `json:` (tipado com validação de schema) e `file:` (`node:fs/promises` + `AbortController`), polish `list:` em caminhos mutáveis de `struct`/lista, registros tipados (`struct`), acesso/escrita de campos (`.`), fábricas `_default_*`, `list<Struct>`, listas tipadas 1D (`list<T>`), módulo síncrono `list:`, indexação segura (`RangeError`), `for-in` sobre listas, funções puras (`fn` / `return` / `->`), cancelamento real de `kill:` (`AbortController`), operadores `not` e `%`, loops `while`/`for` com `break`/`continue`, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + trecho `^~~~`, CLI `trix run`, e blocos com parâmetros + escopo local.
 - **Exemplos validados no Node.js:**
+  - `examples/v08_demo.txr` via `cargo run -- run examples/v08_demo.txr` → `status = 0`, captura e imprime: `1. custom throw: valor deve ser positivo`, `2. list RangeError: List index out of bounds: 99 (length 3)`, `3. json TypeError: JSON schema mismatch at $.version: expected finite num, got string`, `4. file error: ENOENT: no such file or directory, open '/tmp/trix_nonexistent_v08_demo.txt'` e `v08_demo done`.
   - `examples/v07_multi/main.txr` via `cargo run -- run examples/v07_multi/main.txr` → `status = 0`, imprime `[op #1] INIT USER`, `[op #2] ADD BONUS TAG`, `user=ANA SILVA, tags=3, finalScore=46, ops=2`.
   - `examples/v06_demo.txr` via `cargo run -- run examples/v06_demo.txr` → `status = 0`, imprime `exists=true, name=TRIX STDLIB, v=4`, `tags (4): math, text, json, file`, `parsedTags=alpha + beta, len=11`, `file_contains_name=true`.
   - `TypeError` em runtime validado para `json:parse` com schema incompatível (`TypeError: JSON schema mismatch at $.version: expected finite num, got string`).
@@ -61,9 +67,9 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ```text
 trix/
-├── Cargo.toml                 # Pacote `trix` v0.7.0, edition 2021, sem dependências externas
+├── Cargo.toml                 # Pacote `trix` v0.8.0, edition 2021, sem dependências externas
 ├── README.md                  # Apresentação, instalação, uso da CLI e exemplo rápido em português
-├── SPEC.md                    # Especificação oficial da linguagem v0.7
+├── SPEC.md                    # Especificação oficial da linguagem v0.8
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
@@ -72,39 +78,40 @@ trix/
 │   ├── v04_demo.txr           # Demo v0.4 (list<T> 1D, módulo list:, indexação, for-in, fn com listas)
 │   ├── v05_demo.txr           # Demo v0.5 (struct, acesso/escrita de campos, list<Struct>, fn pura e let reativo)
 │   ├── v06_demo.txr           # Demo v0.6 (Stdlib math:, text:, json:, file: e mutação list: em caminhos de struct)
-│   └── v07_multi/             # Demo v0.7 multi-arquivo (common.txr, math_utils.txr, models/user.txr, main.txr)
+│   ├── v07_multi/             # Demo v0.7 multi-arquivo (common.txr, math_utils.txr, models/user.txr, main.txr)
+│   └── v08_demo.txr           # Demo v0.8 (try/catch/throw capturando erro customizado, RangeError, TypeError e file:)
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
 ├── src/
 │   ├── lib.rs                 # Expõe `pub mod codegen, diagnostics, lexer, loader, parser, semantic`
 │   ├── main.rs                # CLI: `trix <arquivo.txr> [saida.mjs]` e `trix run <arquivo.txr> [saida.mjs]` (usa `loader::load_program` + `SourceMap`)
 │   ├── diagnostics.rs         # Conversão `Span` -> `line:col` + formatação com arquivo e trecho `^~~~` (3 testes)
-│   ├── lexer.rs               # Tokenização com Span em bytes UTF-8, `base_offset`, `import` + 13 testes unitários
+│   ├── lexer.rs               # Tokenização com Span em bytes UTF-8, `base_offset`, `import`, `try`/`catch`/`throw` + 14 testes unitários
 │   ├── loader.rs              # Resolução de grafo de `import` (transitivo, diamante, ciclos), `SourceMap` e merge topológico
 │   ├── parser/
 │   │   ├── mod.rs
-│   │   ├── ast.rs             # AST (`TopLevelItem::Import`, `VarType::Struct`, `StructDef`, `AccessStep`, `Stmt::AttributePath`, etc.)
-│   │   └── parser.rs          # Recursive descent parser com `import`, precedência explícita, `struct`, `.` encadeado, `text:`/`list:` e rejeição de `list<list<T>>`
+│   │   ├── ast.rs             # AST (`Stmt::TryCatch`, `Stmt::Throw`, `TopLevelItem::Import`, `VarType::Struct`, `StructDef`, `AccessStep`, etc.)
+│   │   └── parser.rs          # Recursive descent parser com `try`/`catch`/`throw`, `import`, precedência explícita, `struct`, `.` encadeado e rejeição de `list<list<T>>`
 │   ├── semantic/
 │   │   ├── mod.rs             # `SemanticContext` (`json_parse_types`, `symbols`, `let_deps`) e `analyze()`
 │   │   ├── symbols.rs         # `SymbolTable` (`vars`, `blocks`, `functions`, `structs` com detecção de ciclos via DFS 3-cores)
-│   │   ├── type_checker.rs    # Verificação estática, Stdlib (`math:`, `text:`, `json:`, `file:`), structs, inferência de `[]` e `json:parse`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
-│   │   └── dependency.rs      # Grafo de dependências de `let` (incluindo structs, campos, listas, indexação e `FnCall`) e detecção de ciclos via DFS
+│   │   ├── type_checker.rs    # Verificação estática, `try`/`catch`/`throw`, Stdlib (`math:`, `text:`, `json:`, `file:`), structs, inferência de `[]` e `json:parse`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
+│   │   └── dependency.rs      # Grafo de dependências de `let` (proibindo `let` em `if`/`else`/`while`/`for`/`try`/`catch`) e detecção de ciclos via DFS
 │   └── codegen/
 │       ├── mod.rs
-│       └── javascript.rs      # Emite ESModule único com `_default_*`, `state`, getters lazy, `_fn_*`, `_local_*`, `_active`, `_console`, `_list`, `_math`, `_text`, `_json` e `_file`
+│       └── javascript.rs      # Emite ESModule único com `try`/`catch`/`throw`, `_default_*`, `state`, getters lazy, `_fn_*`, `_local_*`, `_active`, `_console`, `_list`, `_math`, `_text`, `_json` e `_file`
 └── tests/
-    ├── parser_tests.rs        # 20 testes de integração do parser
+    ├── parser_tests.rs        # 21 testes de integração do parser
     ├── loader_tests.rs        # 6 testes de integração do loader multi-arquivo e SourceMap
-    ├── semantic_tests.rs      # 41 testes de integração (tipos, símbolos, Stdlib v0.6, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
-    └── codegen_tests.rs       # 12 testes de integração do JS gerado
+    ├── semantic_tests.rs      # 43 testes de integração (tipos, símbolos, `try`/`catch`/`throw`, Stdlib v0.6, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
+    └── codegen_tests.rs       # 13 testes de integração do JS gerado
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
 
 ---
 
-## 4. Regras Arquiteturais Invioláveis (`v0.7`)
+## 4. Regras Arquiteturais Invioláveis (`v0.8`)
 
 ### Lexer (`src/lexer.rs`)
 - `Lexer<'a>` trabalha diretamente sobre `&'a str`, avançando por `ch.len_utf8()`.
@@ -117,7 +124,7 @@ trix/
   - Strings não fechadas reportam linha/coluna de abertura e de EOF.
 - Números IEEE 754 `f64`: rejeita `12.` (ponto sem dígito após) e `12.34.56` (múltiplos pontos), avançando antes de retornar erro para manter `Span` exato.
 - Identificadores aceitam Unicode (`is_alphabetic() || '_'`, continuação `is_alphanumeric() || '_'`).
-- As 28 palavras reservadas ASCII (incluindo `import` da `v0.7`, `struct` da `v0.5`, `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- As 31 palavras reservadas ASCII (incluindo `try`/`catch`/`throw` da `v0.8`, `import` da `v0.7`, `struct` da `v0.5`, `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 
 ### Parser (`src/parser/`)
 - Toda expressão retorna `Expr { kind: ExprKind, span: Span }`.
@@ -221,7 +228,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v0.5** | Registros tipados (`struct`), acesso/atribuição de campos (`.`), fábricas `_default_*`, `list<Struct>`, `fn` pura e `let` reativo com structs | **Concluída** |
 | **v0.6** | Stdlib básica (`math:`, `text:`, `json:` tipado com validação de schema, `file:` assíncrono com `AbortController`) e polish `list:` em caminhos mutáveis | **Concluída** |
 | **v0.7** | Múltiplos arquivos `.txr` (`import` transitivo e diamante deduplicado, detecção de ciclos), `SourceMap` multi-arquivo e bundle único `.mjs` | **Concluída** |
-| **v0.8 / v1.0** | Listas multidimensionais (`list<list<T>>`), tratamento de erros, interop JS/npm tipada, `http:` / `time:`, extensão VS Code, LSP em Rust (`tower-lsp`), source maps JS e `trix fmt` | **Próximos passos** |
+| **v0.8** | Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e `fn` pura, integração cooperativa com `AbortController` e polish de `while` assíncrono | **Concluída** |
+| **v0.9 / v1.0** | `http:` / `time:`, listas multidimensionais (`list<list<T>>`), interop JS/npm tipada, extensão VS Code, LSP em Rust (`tower-lsp`), source maps JS e `trix fmt` | **Próximos passos** |
 
 ---
 

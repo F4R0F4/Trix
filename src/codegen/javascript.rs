@@ -565,6 +565,9 @@ fn emit_stmt(
                 ));
             }
             out.push_str(&format!("{pad}}}\n"));
+            if in_block && condition_contains_call(condition) {
+                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            }
             out
         }
         Stmt::For {
@@ -642,6 +645,60 @@ fn emit_stmt(
                 "{pad}return {};\n",
                 emit_expr(value, locals, struct_names, ctx, in_block)
             )
+        }
+        Stmt::Throw { value, .. } => {
+            format!(
+                "{pad}throw new Error({});\n",
+                emit_expr(value, locals, struct_names, ctx, in_block)
+            )
+        }
+        Stmt::TryCatch {
+            try_body,
+            err_var,
+            catch_body,
+            ..
+        } => {
+            let id = *loop_counter;
+            *loop_counter += 1;
+            let inner_pad = "  ".repeat(indent + 1);
+            let mut out = format!("{pad}try {{\n");
+            for s in try_body {
+                out.push_str(&emit_stmt(
+                    s,
+                    current_block,
+                    in_block,
+                    indent + 1,
+                    loop_counter,
+                    locals,
+                    struct_names,
+                    ctx,
+                ));
+            }
+            out.push_str(&format!("{pad}}} catch (_raw_err_{id}) {{\n"));
+            if in_block {
+                out.push_str(&format!("{inner_pad}if (_ctrl.signal.aborted) return;\n"));
+            }
+            out.push_str(&format!(
+                "{inner_pad}const _local_{err_var} = (_raw_err_{id} instanceof Error ? _raw_err_{id}.message : String(_raw_err_{id}));\n"
+            ));
+            let inserted = locals.insert(err_var.clone());
+            for s in catch_body {
+                out.push_str(&emit_stmt(
+                    s,
+                    current_block,
+                    in_block,
+                    indent + 1,
+                    loop_counter,
+                    locals,
+                    struct_names,
+                    ctx,
+                ));
+            }
+            if inserted {
+                locals.remove(err_var);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+            out
         }
     }
 }

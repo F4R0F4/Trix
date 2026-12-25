@@ -439,6 +439,12 @@ impl Parser {
             // for (var in inicio..fim) ( ... )
             TokenKind::For => self.parse_for(),
 
+            // try ( ... ) catch (err) ( ... )
+            TokenKind::Try => self.parse_try_catch(),
+
+            // throw <expr>
+            TokenKind::Throw => self.parse_throw(),
+
             TokenKind::Break => {
                 let span = self.advance().span;
                 Ok(Stmt::Break { span })
@@ -627,6 +633,40 @@ impl Parser {
                 start: start_pos,
                 end: end_pos,
             },
+        })
+    }
+
+    // try ( stmt* ) catch (err) ( stmt* )
+    fn parse_try_catch(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.expect(&TokenKind::Try, "Esperado 'try'")?.span.start;
+        self.skip_newlines();
+        let (try_body, _) = self.parse_paren_body("try")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::Catch, "Esperado 'catch' após bloco 'try'")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LParen, "Esperado '(' após 'catch'")?;
+        self.skip_newlines();
+        let err_var = self.expect_ident("Esperado nome da variável de erro em 'catch'")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::RParen, "Esperado ')' após variável de 'catch'")?;
+        self.skip_newlines();
+        let (catch_body, end) = self.parse_paren_body("catch")?;
+        Ok(Stmt::TryCatch {
+            try_body,
+            err_var,
+            catch_body,
+            span: Span { start, end },
+        })
+    }
+
+    // throw <expr>
+    fn parse_throw(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.expect(&TokenKind::Throw, "Esperado 'throw'")?.span.start;
+        let value = self.parse_expr()?;
+        let end = self.previous().span.end;
+        Ok(Stmt::Throw {
+            value,
+            span: Span { start, end },
         })
     }
 
@@ -1210,6 +1250,8 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::For { span, .. }
         | Stmt::Break { span }
         | Stmt::Continue { span }
-        | Stmt::Return { span, .. } => *span,
+        | Stmt::Return { span, .. }
+        | Stmt::TryCatch { span, .. }
+        | Stmt::Throw { span, .. } => *span,
     }
 }

@@ -28,6 +28,9 @@ pub enum TokenKind {
     In,
     Break,
     Continue,
+    Try,
+    Catch,
+    Throw,
     Fn,
     Return,
     Import,
@@ -293,6 +296,9 @@ impl<'a> Lexer<'a> {
                         "in" => TokenKind::In,
                         "break" => TokenKind::Break,
                         "continue" => TokenKind::Continue,
+                        "try" => TokenKind::Try,
+                        "catch" => TokenKind::Catch,
+                        "throw" => TokenKind::Throw,
                         "fn" => TokenKind::Fn,
                         "return" => TokenKind::Return,
                         "import" => TokenKind::Import,
@@ -727,5 +733,26 @@ mod tests {
 
         let err = Lexer::new_with_offset("  @", base).tokenize().unwrap_err();
         assert_eq!(err.span, Span { start: 102, end: 103 });
+    }
+
+    #[test]
+    fn try_catch_throw_tokens() {
+        assert_eq!(
+            kinds("try ( throw 'boom' ) catch (err) ( )"),
+            vec![
+                TokenKind::Try,
+                TokenKind::LParen,
+                TokenKind::Throw,
+                TokenKind::StringLit("boom".into()),
+                TokenKind::RParen,
+                TokenKind::Catch,
+                TokenKind::LParen,
+                TokenKind::Ident("err".into()),
+                TokenKind::RParen,
+                TokenKind::LParen,
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
     }
 }

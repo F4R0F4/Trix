@@ -1,0 +1,58 @@
+<> Demo Trix v0.8 — Tratamento de Erros (try / catch / throw)
+
+struct Config(
+  text: name
+  num: version
+)
+
+fn requirePositive(num: x) -> num (
+  if x <= 0 then throw 'valor deve ser positivo'
+  return x
+)
+
+main(
+  vars(
+    list<num>: nums
+    num: val
+    Config: cfg
+    text: content
+  )
+
+  attribute:nums = [10, 20, 30]
+
+  <> (a) throw customizado em fn pura
+  try (
+    attribute:val = requirePositive(-5)
+    console:printLine('ok=' val)
+  ) catch (err) (
+    console:printLine('1. custom throw: ' err)
+  )
+
+  <> (b) RangeError de list: (índice fora dos limites)
+  try (
+    attribute:val = nums[99]
+    console:printLine('val=' val)
+  ) catch (err) (
+    console:printLine('2. list RangeError: ' err)
+  )
+
+  <> (c) TypeError de json:parse com schema inválido
+  try (
+    attribute:cfg = json:parse('{"name": "trix", "version": "invalid"}')
+    console:printLine('cfg=' (cfg.name))
+  ) catch (err) (
+    console:printLine('3. json TypeError: ' err)
+  )
+
+  <> (d) erro de file:read em arquivo inexistente
+  try (
+    attribute:content = file:read('/tmp/trix_nonexistent_v08_demo.txt')
+    console:printLine('content=' content)
+  ) catch (err) (
+    console:printLine('4. file error: ' err)
+  )
+
+  console:printLine('v08_demo done')
+)
+
+load:main()
