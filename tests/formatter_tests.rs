@@ -142,8 +142,8 @@ fn cli_version_and_help_flags() {
         assert!(out.status.success(), "{flag} deve retornar exit 0");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains("1.1.0"),
-            "{flag} deve conter 1.1.0, obteve: {stdout}"
+            stdout.contains("1.2.0"),
+            "{flag} deve conter 1.2.0, obteve: {stdout}"
         );
     }
 

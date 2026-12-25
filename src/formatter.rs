@@ -474,6 +474,51 @@ main(
     }
 
     #[test]
+    fn formats_maps_and_nested_collections_idempotently() {
+        let src = "\
+vars(
+map<text,num>: scores
+list<list<num>>: matrix
+list<map<text,list<num>>>: groups
+)
+
+main(
+attribute:scores = map('ana' = 10,'beto' = 8)
+attribute:scores = map(
+'ana' = 10,
+'beto' = 8,
+)
+attribute:matrix = [[1,2], [3,4]]
+if map:has(scores,'ana') then
+console:printLine('ok=' (scores['ana']))
+end
+map:clear(scores)
+)";
+        let expected = "\
+vars(
+  map<text, num>: scores
+  list<list<num>>: matrix
+  list<map<text, list<num>>>: groups
+)
+
+main(
+  attribute:scores = map('ana' = 10, 'beto' = 8)
+  attribute:scores = map(
+    'ana' = 10,
+    'beto' = 8,
+  )
+  attribute:matrix = [[1, 2], [3, 4]]
+  if map:has(scores, 'ana') then
+    console:printLine('ok=' (scores['ana']))
+  end
+  map:clear(scores)
+)
+";
+        let got = assert_idempotent(src);
+        assert_eq!(got, expected);
+    }
+
+    #[test]
     fn returns_error_on_invalid_syntax() {
         let err = format_source("vars(\n  num: x\n").unwrap_err();
         assert!(err.contains("Erro sintático"), "mensagem inesperada: {err}");

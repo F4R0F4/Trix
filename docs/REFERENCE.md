@@ -1,13 +1,13 @@
-# Trix `v1.1.0` — Referência Rápida da Linguagem
+# Trix `v1.2.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.1.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.2.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
 ## 1. Modelo Mental em 5 Pontos
 
 1. **Arquivo e saída:** código-fonte `.txr` compilado por um compilador Rust (zero deps) para um **único bundle JavaScript ESModule (`.mjs`)** compatível com Node.js e Bun.
-2. **Tipagem estática estrita:** toda variável tem tipo explícito em `vars(...)`; **zero coerção implícita** (`num`, `text`, `char`, `bool`, `list<T>`, `struct`).
+2. **Tipagem estática estrita:** toda variável tem tipo explícito em `vars(...)`; **zero coerção implícita** (`num`, `text`, `char`, `bool`, `list<T>`, `map<K, V>`, `struct`).
 3. **Reatividade lazy (`let`):** `let (expr = destino)` cria um getter JS reavaliado a cada leitura, com detecção estática de ciclos; alvos de `let` são somente-leitura.
 4. **Ciclo de vida de blocos (`load:` / `kill:`):** blocos são camadas assíncronas idempotentes por nome (`_active: Map<nome, AbortController>`); `kill:alvo()` aborta operações `await` pendentes cooperativamente.
 5. **Funções puras (`fn`):** funções síncronas isoladas em escopo local (sem acesso a globais nem I/O), com retorno garantido em todo caminho e recursão livre — seguras dentro de `let`.
@@ -21,22 +21,22 @@ Fonte da verdade: compilador Rust `v1.1.0` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 - **Interpolação (somente em argumentos de `console:print` / `console:printLine`):**
   - Junte 2+ partes adjacentes separadas por espaço: `'Total: ' total ' itens'`.
   - **Obrigatório usar parênteses** para expressões, chamadas de `fn` e acessos encadeados: `'Dobro: ' (v1 * 2)`, `'Badge: ' (format(x))`.
-  - Módulos `list:` e `text:` funcionam diretamente em interpolação (`'len=' list:len(xs)`).
+  - Módulos `list:`, `map:` e `text:` funcionam diretamente em interpolação (`'len=' list:len(xs)`, `'keys=' map:len(m)`).
   - Um único argumento entre parênteses (ex.: `console:printLine((v1 * 2))`) é expressão, não interpolação.
 - **Números:** IEEE 754 `f64` (`0`, `42`, `3.14`). Rejeita `12.` e `12.34.56`; aceita `0..10` e `0.5..10.5`.
 - **Identificadores:** Unicode (`is_alphabetic() || '_'` seguido de `is_alphanumeric() || '_'`).
 - **Delimitadores / símbolos especiais:** `( )` `[ ]` `:` `,` `.` `..` `->` `|` `=` `==` `!=` `<` `<=` `>` `>=` `+` `-` `*` `/` `%`.
 
-### As 31 Palavras Reservadas
+### As 32 Palavras Reservadas
 
 | Categoria | Palavras |
 | --- | --- |
 | Estrutura / Declaração | `vars`, `struct`, `fn`, `return`, `import`, `let`, `attribute` |
-| Tipos | `num`, `text`, `char`, `bool`, `list` |
+| Tipos | `num`, `text`, `char`, `bool`, `list`, `map` |
 | Fluxo / Erros | `if`, `then`, `else`, `end`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw` |
 | Lógicos / Ciclo / Literais | `or`, `and`, `not`, `load`, `kill`, `true`, `false` |
 
-> `console`, `math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo (não reservados). `list` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
+> `console`, `math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo (não reservados). `list`, `map` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
 
 ---
 
@@ -48,19 +48,25 @@ Fonte da verdade: compilador Rust `v1.1.0` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 | `text` | `string` | `""` | UTF-8 |
 | `char` | `string` (len ≤ 1) | `""` | Retornado por `readChar`/`readKey`; compatível só com `char` |
 | `bool` | `boolean` | `false` | Literais `true`, `false` |
-| `list<T>` | `Array<T>` (1D) | `[]` | `T` pode ser escalar ou `struct`; `list<list<T>>` proibido |
-| `Nome` (`struct`) | `Object` | `_default_Nome()` | Campos escalares, `list<T>` ou outra `struct` (sem ciclos) |
+| `list<T>` | `Array<T>` | `[]` | Recursivo: `T` pode ser escalar, `struct`, `list<U>` ou `map<K, V>` |
+| `map<K, V>` | `Map<K, V>` | `new Map()` | `K` primitivo (`num\|text\|char\|bool`); `V` qualquer tipo válido |
+| `Nome` (`struct`) | `Object` | `_default_Nome()` | Campos escalares, `list<T>`, `map<K, V>` ou outra `struct` (sem ciclos) |
 
-### Listas (`list<T>`)
+### Listas (`list<T>`) e Mapas (`map<K, V>`)
 ```trix
 vars(
-  list<num>: scores
+  list<list<num>>: matrix
+  map<text, num>: scores
 )
-attribute:scores = [10, 20, 30]   <> literal homogêneo
-attribute:scores = []             <> [] exige tipo esperado no contexto
-attribute:scores[0] = 99          <> escrita; RangeError se índice inválido
+attribute:matrix = [[1, 2], [3, 4]]
+attribute:matrix[1][0] = 99       <> indexação/escrita encadeada; RangeError se fora dos limites
+attribute:scores = map('a' = 10, 'b' = 20)
+attribute:scores = map()          <> map() vazio exige tipo esperado no contexto
+attribute:scores['c'] = 30        <> define/atualiza entrada
 ```
-- **Leitura:** `scores[i]` exige `i: num`, retorna `T` (`RangeError` se `!Number.isInteger(i) || i < 0 || i >= len`).
+- **Leitura em lista:** `xs[i]` exige `i: num`, retorna `T` (`RangeError` se `!Number.isInteger(i) || i < 0 || i >= len`).
+- **Leitura em mapa:** `m[k]` exige `k: K`, retorna `V` (`RangeError` se chave ausente; use `map:getOr(m, k, fallback)` para leitura segura).
+- **Chaves de mapa:** apenas tipos primitivos (`num`, `text`, `char`, `bool`); `list`/`struct`/`map` como chave gera `E031`.
 
 ### Registros (`struct`)
 ```trix
@@ -112,7 +118,7 @@ let (list:len(items) = count)
 - Avaliada da esquerda para a direita quando `destino` é lido (getter JS em `state`).
 - **Alvo único e somente-leitura** (`attribute:` no alvo e dois `let` para o mesmo alvo dão erro).
 - **Escopo:** apenas no nível superior ou corpo direto de bloco. **Proibido** dentro de `if`/`else`, `while`/`for`, `try`/`catch` e `fn`.
-- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`).
+- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`) e `map:` (`set`, `remove`, `clear`).
 - **Detecção de ciclos (DFS 3-cores):** detecta ciclos diretos e indiretos, inclusive através de argumentos de `fn`, listas e campos de `struct`.
 
 ### Regras de Escopo e Shadowing (`v1.0.1`)
@@ -185,7 +191,7 @@ fn clamp(num: x, num: lo, num: hi) -> num (
 )
 ```
 - Aceita 0+ parâmetros tipados (`fn answer() -> num ( return 42 )`) e recursão direta/indireta.
-- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`math:`/`text:`/`json:`/`convert:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
+- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`map:`/`math:`/`text:`/`json:`/`convert:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
 - **Retorno garantido:** todo caminho deve terminar em `return <expr>` (tipo exato) ou `throw <text>`. `if`/`else if`/`else` e `try`/`catch` garantem retorno somente se todos os ramos garantirem. `while`/`for` são conservadores (não garantem retorno sozinhos).
 
 ### Condicionais (`if` / `else if` / `else` / `end`)
@@ -248,6 +254,14 @@ try (
 | `list:pop(xs)` | `(mut list<T>)` | `T` | Sync | Só local / Não | Mutador; `RangeError` se vazia |
 | `list:removeAt(xs, idx)` | `(mut list<T>, num)` | `T` | Sync | Só local / Não | Mutador; `RangeError` se índice inválido |
 | `list:clear(xs)` | `(mut list<T>)` | void | Sync | Só local / Não | Mutador; esvazia in-place |
+| `map:len(m)` | `(map<K, V>)` | `num` | Sync | Sim / Sim | Puro; número de pares chave-valor |
+| `map:has(m, k)` | `(map<K, V>, K)` | `bool` | Sync | Sim / Sim | Puro; verifica existência da chave |
+| `map:getOr(m, k, fallback)` | `(map<K, V>, K, V)` | `V` | Sync | Sim / Sim | Puro; retorna valor ou `fallback` se ausente |
+| `map:keys(m)` | `(map<K, V>)` | `list<K>` | Sync | Sim / Sim | Puro; chaves em ordem de inserção |
+| `map:values(m)` | `(map<K, V>)` | `list<V>` | Sync | Sim / Sim | Puro; valores em ordem de inserção |
+| `map:set(m, k, val)` | `(mut map<K, V>, K, V)` | void | Sync | Só local / Não | Mutador; insere ou atualiza; aceita caminho mutável |
+| `map:remove(m, k)` | `(mut map<K, V>, K)` | `bool` | Sync | Só local / Não | Mutador; aceito como stmt ou expr; `true` se existia |
+| `map:clear(m)` | `(mut map<K, V>)` | void | Sync | Só local / Não | Mutador; esvazia in-place |
 | `math:abs/floor/ceil/round/sqrt(x)` | `(num)` | `num` | Sync | Sim / Sim | Puro (`Math.*`) |
 | `math:min/max/pow(a, b)` | `(num, num)` | `num` | Sync | Sim / Sim | Puro (`Math.*`) |
 | `text:len(s)` | `(text)` | `num` | Sync | Sim / Sim | Puro (`.length`) |
@@ -256,8 +270,8 @@ try (
 | `text:replace(s, from, to)` | `(text, text, text)` | `text` | Sync | Sim / Sim | Puro (`.replaceAll`) |
 | `text:split(s, sep)` | `(text, text)` | `list<text>` | Sync | Sim / Sim | Puro |
 | `text:join(parts, sep)` | `(list<text>, text)` | `text` | Sync | Sim / Sim | Puro |
-| `json:stringify(val)` | `(T)` | `text` | Sync | Sim / Sim | Puro; escalar, `list<T>` ou `struct` |
-| `json:parse(raw)` | `(text)` | `T` (contexto) | Sync | Sim / Sim | Exige tipo esperado; `TypeError`/`SyntaxError`; ignora extras em `struct` |
+| `json:stringify(val)` | `(T)` | `text` | Sync | Sim / Sim | Puro; escalar, `list<T>`, `map<text, V>` ou `struct` (`K != text` → `E031`) |
+| `json:parse(raw)` | `(text)` | `T` (contexto) | Sync | Sim / Sim | Exige tipo esperado; aceita `map<text, V>` (`K != text` → `E031`); `TypeError`/`SyntaxError` |
 | `convert:toText(val)` | `(num\|bool\|char\|text)` | `text` | Sync | Sim / Sim | Puro (`String(val)`) |
 | `convert:toNum(val)` | `(text\|bool)` | `num` | Sync | Sim / Sim | Puro; `,` ou `.`; `true→1`/`false→0`; `Error` se vazio ou inválido |
 | `convert:toBool(val)` | `(num\|text)` | `bool` | Sync | Sim / Sim | Puro; `0→false`; `true/1/s/sim/y/yes` ou `false/0/n/nao/não/no`; `Error` se inválido |
@@ -271,7 +285,7 @@ try (
 | `http:post(url, body)` | `(text, text)` | `text` | Async | Não / Não | `text/plain; charset=utf-8`; `Error` se `!res.ok` |
 | `http:postJson(url, body)` | `(text, text)` | `text` | Async | Não / Não | `application/json`; `Error` se `!res.ok` |
 
-> Módulos `list:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
+> Módulos `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
 
 ---
 
@@ -296,17 +310,18 @@ try (
 
 ## 9. Armadilhas Comuns (Guia Anti-Alucinação)
 
-- **Não existe** `"aspas duplas"`, `{ chaves }`, `;` ou `//` / `/* */` — use `'...'`, `(...)` e `<>`.
-- **Não existem** `map<K, V>`, tuplas, `null`/`undefined`, `any`, `list<list<T>>` nem `switch`/`match`.
+- **Não existe** `"aspas duplas"`, `{ chaves }`, `;` ou `//` / `/* */` — use `'...'`, `(...)`, `map(k = v)` e `<>`.
+- **Não existem** tuplas, `null`/`undefined`, `any` nem `switch`/`match`.
 - **Atribuição sem `attribute:`** (`x = 5`) é erro de parse — use `attribute:x = 5`.
-- **Literal de `struct` com `:`** (`User(name: 'Ana')`) é erro — use `=` (`User(name = 'Ana')`).
-- **`[]` ou `json:parse(raw)` sem tipo esperado no contexto** gera erro semântico.
+- **Literal de `struct` ou `map` com `:`** (`User(name: 'Ana')`, `map('a': 1)`) é erro `E011` — use `=` (`User(name = 'Ana')`, `map('a' = 1)`).
+- **Chave de `map<K, V>` não primitiva** (`list`/`struct`/`map`) gera `E031`; em **`json:stringify`/`json:parse`**, apenas `map<text, V>` é aceito (`K != text` gera `E031`).
+- **`[]`, `map()` ou `json:parse(raw)` sem tipo esperado no contexto** gera erro semântico `E038`.
 - **`vars(...)` local ou `let` dentro de `if`/`while`/`for`/`try`/`catch`** é erro (`let` também é proibido em `fn`).
 - **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:` e `http:` são proibidos em `fn` e `let`.
 - **Comparação encadeada** (`a < b < c`) é erro; `if x then ...` exige `x: bool` (sem *truthiness*).
 - **`attribute:` em parâmetro, `for`, `catch` ou alvo de `let`** é erro semântico.
 - **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.
-- **Mutadores de `list:`** não aceitam `xs` imutável nem interpolação; em `fn`, apenas `vars(...)` local.
+- **Mutadores de `list:` e `map:`** não aceitam destino imutável nem interpolação; em `fn`, apenas `vars(...)` local.
 - **`+` não concatena `text` e não existe conversão implícita:** `'a' + 'b'` e `'x' + 1` são erro `E031` — use interpolação em `console:printLine('a' 'b')`, `text:join(['a', 'b'], '')` ou conversões explícitas `convert:toText` / `convert:toNum` / `convert:toBool`.
 
 ---

@@ -1,14 +1,14 @@
-# Contexto do Projeto — Trix (`.txr`) v1.1.0
+# Contexto do Projeto — Trix (`.txr`) v1.2.0
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
-> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.1.0` (regras, precedência, stdlib, CLI e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
+> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.2.0` (regras, precedência, stdlib, CLI e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
 
 ---
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.1.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.2.0`
 - **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -16,12 +16,12 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Reatividade nativa (`attribute:` para atribuição imediata e `let (expr = destino)` para fórmulas lazy/reativas).
   - Ciclo de vida explícito de blocos (`load:` idempotente e `kill:` com cancelamento real via `AbortController`).
   - Funções puras tipadas (`fn`/`return`) síncronas com recursão direta/indireta e checagem de retorno garantido.
-  - Listas tipadas 1D (`list<T>`), módulo nativo síncrono `list:` (com suporte a caminhos mutáveis de `struct`/lista) e iteração `for (item in lista)` com `RangeError` explícito em runtime.
+  - Coleções tipadas recursivas (`list<T>` multidimensional, `map<K, V>` com chaves primitivas `num|text|char|bool`), módulos nativos síncronos `list:` e `map:` (com suporte a caminhos mutáveis encadeados) e iteração `for (item in lista)` com `RangeError` explícito em runtime.
   - Registros tipados (`struct`), construtores nomeados (`Nome(campo = val)`) e padrão (`Nome()`), acesso/escrita encadeada de campos (`.`) e `list<Struct>`.
   - Biblioteca padrão (Stdlib) tipada: `math:`, `text:`, `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `convert:` (`toText`/`toNum`/`toBool`, puro e síncrono), além dos impuros `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo, diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos) e emissão em bundle único `.mjs`.
   - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
-  - CLI oficial completa (`build`, `run`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--version`, `--help`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.1.0` (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
+  - CLI oficial completa (`build`, `run`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--version`, `--help`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.2.0` (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -30,10 +30,10 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test`:** **137/137 testes passando**, **0 erros**, **0 warnings**:
+- **`cargo test`:** **146/146 testes passando**, **0 erros**, **0 warnings**:
   - `src/diagnostics.rs` (`diagnostics::tests`): **5/5 ok**
-  - `src/formatter.rs` (`formatter::tests`): **10/10 ok**
-  - `src/lexer.rs` (`lexer::tests`): **14/14 ok**
+  - `src/formatter.rs` (`formatter::tests`): **11/11 ok**
+  - `src/lexer.rs` (`lexer::tests`): **15/15 ok**
   - `tests/parser_tests.rs`: **22/22 ok**
   - `tests/loader_tests.rs`: **6/6 ok**
   - `tests/semantic_tests.rs`: **48/48 ok**
@@ -41,6 +41,13 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - `tests/formatter_tests.rs`: **9/9 ok**
   - `tests/diagnostics_v11_tests.rs`: **5/5 ok**
   - `tests/convert_tests.rs`: **3/3 ok**
+  - `tests/map_and_nested_tests.rs`: **7/7 ok**
+- **Recursos `v1.2.0` implementados e validados:**
+  - **Mapas tipados `map<K, V>` e coleções recursivas (`list<list<T>>`, `list<map<K, V>>`, `map<K, list<T>>`):** palavra reservada `map` (32 reservadas), chaves primitivas (`num`/`text`/`char`/`bool`, `E031` para não primitivas), literais `map(k = v)` / `map()` (`E011` para `:`, `E038` para `map()` sem contexto), detecção recursiva de ciclos em `struct` (`E035`), indexação/mutação encadeada (`matrix[i][j]`, `byId[id].tags[0]`) e `RangeError` em chave ausente.
+  - **Módulo nativo síncrono `map:`:** 5 puros (`len`, `has`, `getOr`, `keys`, `values`) e 3 mutadores (`set`, `remove` como stmt/expr, `clear`), integrados a blocos, `fn` puras e `let`.
+  - **JSON com `map<text, V>` e coleções aninhadas:** `json:stringify` e `json:parse` suportam `list<list<T>>` e `map<text, V>` recursivamente (rejeitando `K != text` com `E031`).
+  - **Extensão VS Code `1.2.0` (`editors/vscode/`):** grammar atualizada (`map` em tipos e módulos), autocomplete completo de `map:` (8 ações) e snippets `map` / `map-lit`.
+  - **Demo `examples/v12_demo.txr`:** validado com `fmt --check`, `check --json` e `run` no Node.js.
 - **Recursos `v1.1.0` implementados e validados:**
   - **Diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos):** códigos padronizados em lexer (`E001`–`E003`), parser (`E010`–`E012`), loader (`E020`–`E022`) e semântica (`E030`–`E038`) com hints acionáveis para erros frequentes (incluindo `+` com `text` e sugestões `convert:*`).
   - **CLI `trix check --json <arquivo.txr>`:** saída JSON manual zero deps em `stdout` (`{ ok, file, diagnostics }`), `exit 0`/`1`, sem poluir `stderr` (inclusive em `E020`).
@@ -102,13 +109,13 @@ trix/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml             # Pipeline CI GitHub Actions (Rust stable + Node 22, -D warnings, VS Code check, demos)
-├── Cargo.toml                 # Pacote `trix` v1.1.0, edition 2021, sem dependências externas
-├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.1.0) em Keep a Changelog
+├── Cargo.toml                 # Pacote `trix` v1.2.0, edition 2021, sem dependências externas
+├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.2.0) em Keep a Changelog
 ├── README.md                  # Apresentação, instalação, CLI completa, extensão VS Code e exemplos
-├── SPEC.md                    # Especificação oficial da linguagem v1.1.0 (inclui §6.1 convert: e §9.3 diagnósticos E0xx/--json)
+├── SPEC.md                    # Especificação oficial da linguagem v1.2.0 (inclui map<K, V>, map:, list<T> recursivo, convert: e diagnósticos E0xx/--json)
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
 ├── editors/
-│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.1.0, zero deps npm: grammar, snippets, fmt, autocomplete, check --json)
+│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.2.0, zero deps npm: grammar, snippets, fmt, autocomplete, check --json)
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
 │   ├── v02_demo.txr           # Demo v0.2 (not, %, while, for, break/continue, parâmetros e vars local)
@@ -120,6 +127,7 @@ trix/
 │   ├── v08_demo.txr           # Demo v0.8 (try/catch/throw capturando erro customizado, RangeError, TypeError e file:)
 │   ├── v09_demo.txr           # Demo v0.9 (time:now, time:sleep, http:get/post/postJson + json:parse e HTTP 404/500 em try/catch)
 │   ├── v11_demo.txr           # Demo v1.1 (módulo puro convert:toText/toNum/toBool, fn pura, let e try/catch)
+│   ├── v12_demo.txr           # Demo v1.2 (map<K, V>, módulo map:, list<list<num>>, json: com map<text, V>, fn, let e RangeError)
 │   └── task_manager/          # App CLI multi-arquivo (models.txr, storage.txr, main.txr — else if, list:removeAt, escopo fn pura e JSON)
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
@@ -149,7 +157,8 @@ trix/
     ├── codegen_tests.rs       # 15 testes de integração do JS gerado
     ├── formatter_tests.rs     # 9 testes de integração do formatador e subcomandos da CLI (`--version`, `--help`, `check`, `build`, `fmt`)
     ├── diagnostics_v11_tests.rs # 5 testes de integração para códigos `E0xx`, hints cirúrgicos e `trix check --json`
-    └── convert_tests.rs       # 3 testes de integração para semântica, codegen e execução no Node.js de `convert:`
+    ├── convert_tests.rs       # 3 testes de integração para semântica, codegen e execução no Node.js de `convert:`
+    └── map_and_nested_tests.rs # 7 testes de integração para `map<K, V>`, `map:`, `list<list<T>>`, JSON e CLI `--json`
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
@@ -169,7 +178,7 @@ trix/
   - Strings não fechadas reportam linha/coluna de abertura e de EOF.
 - Números IEEE 754 `f64`: rejeita `12.` (ponto sem dígito após) e `12.34.56` (múltiplos pontos), avançando antes de retornar erro para manter `Span` exato.
 - Identificadores aceitam Unicode (`is_alphabetic() || '_'`, continuação `is_alphanumeric() || '_'`).
-- As 31 palavras reservadas ASCII (incluindo `try`/`catch`/`throw` da `v0.8`, `import` da `v0.7`, `struct` da `v0.5`, `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- As 32 palavras reservadas ASCII (incluindo `map` da `v1.2.0`, `try`/`catch`/`throw` da `v0.8`, `import` da `v0.7`, `struct` da `v0.5`, `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas/mapas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 
 ### Parser (`src/parser/`)
 - Toda expressão retorna `Expr { kind: ExprKind, span: Span }`.
@@ -278,7 +287,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v1.0.0** | CLI oficial completa (`build`/`run`/`check`/`fmt`/`--version`/`--help`), formatador (`src/formatter.rs`), extensão VS Code (`editors/vscode/`), CI GitHub Actions e `CHANGELOG.md` | **Concluída** |
 | **v1.0.1** | Encadeamento `else if`, `list:removeAt(xs, idx)`, isolamento de escopo em `fn` pura e refactor de `examples/task_manager/` | **Concluída** |
 | **v1.1.0** | Diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos), `trix check --json`, módulo puro `convert:` (`toText`/`toNum`/`toBool`) e VS Code `1.1.0` | **Concluída** |
-| **v1.2+** | LSP completo em Rust (`tower-lsp`), listas multidimensionais (`list<list<T>>`), interop JS/npm tipada e source maps JS | **Próximos passos** |
+| **v1.2.0** | Mapas tipados `map<K, V>`, módulo nativo `map:`, coleções recursivas (`list<list<T>>`, `list<map<K, V>>`), `json:` com `map<text, V>` e VS Code `1.2.0` | **Concluída** |
+| **v1.3+** | LSP completo em Rust (`tower-lsp`), interop JS/npm tipada e source maps JS | **Próximos passos** |
 
 ---
 

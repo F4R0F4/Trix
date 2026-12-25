@@ -95,6 +95,56 @@ const STDLIB_COMPLETIONS = {
       doc: "Retorna uma nova lista unindo `a` e `b`. (Síncrono e puro.)",
     },
   ],
+  map: [
+    {
+      label: "len",
+      insert: "len(${1:m})",
+      detail: "(map<K, V>) -> num",
+      doc: "Retorna a quantidade de pares chave-valor de `m`. (Síncrono e puro.)",
+    },
+    {
+      label: "has",
+      insert: "has(${1:m}, ${2:chave})",
+      detail: "(map<K, V>, K) -> bool",
+      doc: "Indica se `chave` existe em `m`. (Síncrono e puro.)",
+    },
+    {
+      label: "getOr",
+      insert: "getOr(${1:m}, ${2:chave}, ${3:fallback})",
+      detail: "(map<K, V>, K, V) -> V",
+      doc: "Retorna o valor associado a `chave` ou `fallback` se ausente. (Síncrono e puro.)",
+    },
+    {
+      label: "keys",
+      insert: "keys(${1:m})",
+      detail: "(map<K, V>) -> list<K>",
+      doc: "Retorna uma lista com todas as chaves de `m` em ordem de inserção. (Síncrono e puro.)",
+    },
+    {
+      label: "values",
+      insert: "values(${1:m})",
+      detail: "(map<K, V>) -> list<V>",
+      doc: "Retorna uma lista com todos os valores de `m` em ordem de inserção. (Síncrono e puro.)",
+    },
+    {
+      label: "set",
+      insert: "set(${1:m}, ${2:chave}, ${3:valor})",
+      detail: "(map<K, V>, K, V) -> void",
+      doc: "Define ou atualiza `chave` com `valor` em `m`. (Mutador.)",
+    },
+    {
+      label: "remove",
+      insert: "remove(${1:m}, ${2:chave})",
+      detail: "(map<K, V>, K) -> bool",
+      doc: "Remove `chave` de `m` e retorna `true` se existia (`false` caso contrário; aceito como instrução ou expressão). (Mutador.)",
+    },
+    {
+      label: "clear",
+      insert: "clear(${1:m})",
+      detail: "(map<K, V>) -> void",
+      doc: "Remove todas as entradas de `m` in-place. (Mutador.)",
+    },
+  ],
   math: [
     {
       label: "abs",
@@ -200,7 +250,7 @@ const STDLIB_COMPLETIONS = {
       label: "stringify",
       insert: "stringify(${1:val})",
       detail: "(T) -> text",
-      doc: "Serializa escalar, `list<T>` ou `struct` para JSON. (Síncrono e puro.)",
+      doc: "Serializa escalar, `list<T>`, `map<text, V>` ou `struct` para JSON. (Síncrono e puro.)",
     },
     {
       label: "parse",
@@ -589,6 +639,7 @@ function activate(context) {
   const STDLIB_MODULES = [
     "console",
     "list",
+    "map",
     "math",
     "text",
     "json",

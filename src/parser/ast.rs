@@ -22,6 +22,7 @@ pub enum VarType {
     Char,
     Bool,
     List(Box<VarType>),
+    Map(Box<VarType>, Box<VarType>),
     Struct(String),
 }
 
@@ -254,6 +255,7 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     ListLit(Vec<Expr>),
+    MapLit(Vec<(Expr, Expr)>),
     Index {
         target: Box<Expr>,
         index: Box<Expr>,

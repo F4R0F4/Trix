@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use crate::lexer::Span;
 use crate::parser::ast::*;
-use crate::semantic::symbols::{SemanticError, SymbolTable};
+use crate::semantic::symbols::{
+    is_primitive_map_key, SemanticError, StructInfo, SymbolTable, MAP_KEY_HINT,
+};
+
+const JSON_MAP_KEY_HINT: &str =
+    "JSON aceita apenas chaves 'text'; converta ou use map<text, V> com json:stringify/json:parse.";
 
 #[derive(Debug, Clone)]
 struct LocalVarInfo {
@@ -350,31 +355,6 @@ fn check_stmt(
             value,
             span,
         } => {
-            if let Some(idx_ty) = infer_expr(
-                index,
-                None,
-                symbols,
-                let_targets,
-                locals,
-                fn_ctx,
-                false,
-                json_parse_types,
-                errors,
-            ) {
-                if idx_ty != VarType::Num {
-                    push_type_mismatch(
-                        errors,
-                        index.span,
-                        format!(
-                            "Índice de lista em 'attribute:{}[...]' deve ser Num, recebido {:?}",
-                            target, idx_ty
-                        ),
-                        &VarType::Num,
-                        &idx_ty,
-                    );
-                }
-            }
-
             let Some(target_ty) = check_mutable_target(
                 target,
                 *span,
@@ -388,17 +368,25 @@ fn check_stmt(
                 return;
             };
 
-            let VarType::List(elem_ty) = target_ty else {
-                errors.push(SemanticError::new("E031", *span, format!(
-                        "Indexação em 'attribute:{}[...]' exige uma lista, recebido {:?}",
-                        target, target_ty
-                    )));
-                return;
+            let (expected_idx_ty, elem_ty, container_label) = match target_ty {
+                VarType::List(elem) => (VarType::Num, *elem, "lista"),
+                VarType::Map(k, v) => (*k, *v, "mapa"),
+                other => {
+                    errors.push(SemanticError::new(
+                        "E031",
+                        *span,
+                        format!(
+                            "Indexação em 'attribute:{}[...]' exige uma lista ou mapa, recebido {:?}",
+                            target, other
+                        ),
+                    ));
+                    return;
+                }
             };
 
-            if let Some(val_ty) = infer_expr(
-                value,
-                Some(elem_ty.as_ref()),
+            if let Some(idx_ty) = infer_expr(
+                index,
+                Some(&expected_idx_ty),
                 symbols,
                 let_targets,
                 locals,
@@ -407,7 +395,32 @@ fn check_stmt(
                 json_parse_types,
                 errors,
             ) {
-                if val_ty != *elem_ty {
+                if idx_ty != expected_idx_ty {
+                    push_type_mismatch(
+                        errors,
+                        index.span,
+                        format!(
+                            "Índice de {} em 'attribute:{}[...]' deve ser {:?}, recebido {:?}",
+                            container_label, target, expected_idx_ty, idx_ty
+                        ),
+                        &expected_idx_ty,
+                        &idx_ty,
+                    );
+                }
+            }
+
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(&elem_ty),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                false,
+                json_parse_types,
+                errors,
+            ) {
+                if val_ty != elem_ty {
                     push_type_mismatch(
                         errors,
                         value.span,
@@ -415,7 +428,7 @@ fn check_stmt(
                             "Tipo incompatível em 'attribute:{}[...]': esperado {:?}, recebido {:?}",
                             target, elem_ty, val_ty
                         ),
-                        elem_ty.as_ref(),
+                        &elem_ty,
                         &val_ty,
                     );
                 }
@@ -465,9 +478,24 @@ fn check_stmt(
                         current_ty = field_ty.clone();
                     }
                     AccessStep::Index(idx_expr) => {
+                        let (expected_idx_ty, next_ty, container_label) = match current_ty {
+                            VarType::List(inner) => (VarType::Num, *inner, "lista"),
+                            VarType::Map(k, v) => (*k, *v, "mapa"),
+                            other => {
+                                errors.push(SemanticError::new(
+                                    "E031",
+                                    *span,
+                                    format!(
+                                        "Indexação em 'attribute:{}' exige uma lista ou mapa, recebido {:?}",
+                                        target, other
+                                    ),
+                                ));
+                                return;
+                            }
+                        };
                         if let Some(idx_ty) = infer_expr(
                             idx_expr,
-                            None,
+                            Some(&expected_idx_ty),
                             symbols,
                             let_targets,
                             locals,
@@ -476,27 +504,20 @@ fn check_stmt(
                             json_parse_types,
                             errors,
                         ) {
-                            if idx_ty != VarType::Num {
+                            if idx_ty != expected_idx_ty {
                                 push_type_mismatch(
                                     errors,
                                     idx_expr.span,
                                     format!(
-                                        "Índice de lista em 'attribute:{}' deve ser Num, recebido {:?}",
-                                        target, idx_ty
+                                        "Índice de {} em 'attribute:{}' deve ser {:?}, recebido {:?}",
+                                        container_label, target, expected_idx_ty, idx_ty
                                     ),
-                                    &VarType::Num,
+                                    &expected_idx_ty,
                                     &idx_ty,
                                 );
                             }
                         }
-                        let VarType::List(inner) = current_ty else {
-                            errors.push(SemanticError::new("E031", *span, format!(
-                                    "Indexação em 'attribute:{}' exige uma lista, recebido {:?}",
-                                    target, current_ty
-                                )));
-                            return;
-                        };
-                        current_ty = *inner;
+                        current_ty = next_ty;
                     }
                 }
             }
@@ -1131,6 +1152,12 @@ fn check_no_locals_in_expr(
                 check_no_locals_in_expr(elem, locals, errors);
             }
         }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                check_no_locals_in_expr(k, locals, errors);
+                check_no_locals_in_expr(v, locals, errors);
+            }
+        }
         ExprKind::Index { target, index } => {
             check_no_locals_in_expr(target, locals, errors);
             check_no_locals_in_expr(index, locals, errors);
@@ -1163,7 +1190,72 @@ fn validate_struct_type_exists(
             }
         }
         VarType::List(inner) => validate_struct_type_exists(inner, span, symbols, errors),
+        VarType::Map(key, val) => {
+            let key_ok = if is_primitive_map_key(key) {
+                true
+            } else {
+                errors.push(
+                    SemanticError::new(
+                        "E031",
+                        span,
+                        format!("Chave de map<K, V> deve ser tipo primitivo, recebido {:?}", key),
+                    )
+                    .with_hint(MAP_KEY_HINT),
+                );
+                false
+            };
+            let val_ok = validate_struct_type_exists(val, span, symbols, errors);
+            key_ok && val_ok
+        }
         VarType::Num | VarType::Text | VarType::Char | VarType::Bool => true,
+    }
+}
+
+fn validate_json_type(
+    ty: &VarType,
+    span: Span,
+    structs: &HashMap<String, StructInfo>,
+    visiting: &mut HashSet<String>,
+    errors: &mut Vec<SemanticError>,
+) -> bool {
+    match ty {
+        VarType::Num | VarType::Text | VarType::Char | VarType::Bool => true,
+        VarType::List(inner) => validate_json_type(inner, span, structs, visiting, errors),
+        VarType::Map(key, val) => {
+            let key_ok = if **key == VarType::Text {
+                true
+            } else {
+                errors.push(
+                    SemanticError::new(
+                        "E031",
+                        span,
+                        format!(
+                            "Tipo de chave inválido para JSON: map<{:?}, ...>",
+                            key
+                        ),
+                    )
+                    .with_hint(JSON_MAP_KEY_HINT),
+                );
+                false
+            };
+            let val_ok = validate_json_type(val, span, structs, visiting, errors);
+            key_ok && val_ok
+        }
+        VarType::Struct(name) => {
+            if !visiting.insert(name.clone()) {
+                return true;
+            }
+            let mut ok = true;
+            if let Some(info) = structs.get(name) {
+                for (_, field_ty) in &info.fields {
+                    if !validate_json_type(field_ty, span, structs, visiting, errors) {
+                        ok = false;
+                    }
+                }
+            }
+            visiting.remove(name);
+            ok
+        }
     }
 }
 
@@ -1420,12 +1512,6 @@ fn infer_expr(
                     valid = false;
                     continue;
                 };
-                if matches!(ty, VarType::List(_)) {
-                    errors.push(SemanticError::new("E038", elem.span, "Listas aninhadas (list<list<T>>) não são suportadas"
-                            .to_string()));
-                    valid = false;
-                    continue;
-                }
                 match &first_ty {
                     None => first_ty = Some(ty),
                     Some(ft) if *ft != ty => {
@@ -1451,6 +1537,123 @@ fn infer_expr(
                 None
             }
         }
+        ExprKind::MapLit(entries) => {
+            if entries.is_empty() {
+                if let Some(VarType::Map(k, v)) = expected {
+                    return Some(VarType::Map(k.clone(), v.clone()));
+                }
+                errors.push(
+                    SemanticError::new(
+                        "E038",
+                        expr.span,
+                        "Literal de mapa vazio 'map()' requer tipo esperado no contexto",
+                    )
+                    .with_hint("Atribua 'map()' a uma variável tipada (ex.: 'map<text, num>') ou passe-o em um contexto com tipo esperado."),
+                );
+                return None;
+            }
+
+            let (expected_key, expected_val) = match expected {
+                Some(VarType::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
+                _ => (None, None),
+            };
+
+            let mut first_key_ty: Option<VarType> = None;
+            let mut first_val_ty: Option<VarType> = None;
+            let mut valid = true;
+
+            for (key_expr, val_expr) in entries {
+                let key_ty = infer_expr(
+                    key_expr,
+                    first_key_ty.as_ref().or(expected_key),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+                if let Some(kt) = key_ty {
+                    if !is_primitive_map_key(&kt) {
+                        errors.push(
+                            SemanticError::new(
+                                "E031",
+                                key_expr.span,
+                                format!(
+                                    "Chave de mapa deve ser tipo primitivo, recebido {:?}",
+                                    kt
+                                ),
+                            )
+                            .with_hint(MAP_KEY_HINT),
+                        );
+                        valid = false;
+                    } else {
+                        match &first_key_ty {
+                            None => first_key_ty = Some(kt),
+                            Some(fk) if *fk != kt => {
+                                push_type_mismatch(
+                                    errors,
+                                    key_expr.span,
+                                    format!(
+                                        "Chaves do mapa devem ter o mesmo tipo: esperado {:?}, recebido {:?}",
+                                        fk, kt
+                                    ),
+                                    fk,
+                                    &kt,
+                                );
+                                valid = false;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                } else {
+                    valid = false;
+                }
+
+                let val_ty = infer_expr(
+                    val_expr,
+                    first_val_ty.as_ref().or(expected_val),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+                if let Some(vt) = val_ty {
+                    match &first_val_ty {
+                        None => first_val_ty = Some(vt),
+                        Some(fv) if *fv != vt => {
+                            push_type_mismatch(
+                                errors,
+                                val_expr.span,
+                                format!(
+                                    "Valores do mapa devem ter o mesmo tipo: esperado {:?}, recebido {:?}",
+                                    fv, vt
+                                ),
+                                fv,
+                                &vt,
+                            );
+                            valid = false;
+                        }
+                        Some(_) => {}
+                    }
+                } else {
+                    valid = false;
+                }
+            }
+
+            if valid {
+                match (first_key_ty, first_val_ty) {
+                    (Some(k), Some(v)) => Some(VarType::Map(Box::new(k), Box::new(v))),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
         ExprKind::Index { target, index } => {
             let target_ty = infer_expr(
                 target,
@@ -1463,9 +1666,33 @@ fn infer_expr(
                 json_parse_types,
                 errors,
             );
+            let (expected_idx_ty, result_ty, container_label) = match target_ty {
+                Some(VarType::List(inner)) => (VarType::Num, *inner, "lista"),
+                Some(VarType::Map(k, v)) => (*k, *v, "mapa"),
+                Some(other) => {
+                    infer_expr(
+                        index,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
+                    errors.push(SemanticError::new(
+                        "E031",
+                        target.span,
+                        format!("Indexação exige uma lista ou mapa, recebido {:?}", other),
+                    ));
+                    return None;
+                }
+                None => return None,
+            };
             if let Some(idx_ty) = infer_expr(
                 index,
-                None,
+                Some(&expected_idx_ty),
                 symbols,
                 let_targets,
                 locals,
@@ -1474,27 +1701,20 @@ fn infer_expr(
                 json_parse_types,
                 errors,
             ) {
-                if idx_ty != VarType::Num {
+                if idx_ty != expected_idx_ty {
                     push_type_mismatch(
                         errors,
                         index.span,
                         format!(
-                            "Índice de lista deve ser Num, recebido {:?}",
-                            idx_ty
+                            "Índice de {} deve ser {:?}, recebido {:?}",
+                            container_label, expected_idx_ty, idx_ty
                         ),
-                        &VarType::Num,
+                        &expected_idx_ty,
                         &idx_ty,
                     );
                 }
             }
-            match target_ty {
-                Some(VarType::List(inner)) => Some(*inner),
-                Some(other) => {
-                    errors.push(SemanticError::new("E031", target.span, format!("Indexação exige uma lista, recebido {:?}", other)));
-                    None
-                }
-                None => None,
-            }
+            Some(result_ty)
         }
         ExprKind::Unary {
             op: UnaryOp::Neg,
@@ -1879,6 +2099,22 @@ fn check_call(
                 expect_value,
             );
         }
+        "map" => {
+            return check_map_call(
+                action,
+                args,
+                span,
+                expected,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+                expect_value,
+            );
+        }
         "math" => {
             return check_math_call(
                 action,
@@ -1990,7 +2226,7 @@ fn check_call(
                 span,
                 format!("Função pura 'fn' não pode chamar '{}:{}'", module, action),
             )
-            .with_hint("Funções 'fn' só podem chamar módulos puros e síncronos (list, math, text, json, convert)."),
+            .with_hint("Funções 'fn' só podem chamar módulos puros e síncronos (list, map, math, text, json, convert)."),
         );
         return None;
     }
@@ -2002,7 +2238,7 @@ fn check_call(
                 span,
                 format!("Fórmula 'let' não pode chamar '{}:{}'", module, action),
             )
-            .with_hint("Fórmulas 'let' só podem chamar módulos puros e síncronos (list, math, text, json, convert)."),
+            .with_hint("Fórmulas 'let' só podem chamar módulos puros e síncronos (list, map, math, text, json, convert)."),
         );
         return None;
     }
@@ -2048,7 +2284,7 @@ fn check_call(
                 span,
                 format!("Módulo desconhecido '{}'", module),
             )
-            .with_hint("Módulos disponíveis: console, list, math, text, json, convert, file, time, http."),
+            .with_hint("Módulos disponíveis: console, list, map, math, text, json, convert, file, time, http."),
         );
         return None;
     }
@@ -2487,7 +2723,7 @@ fn check_json_call(
                 return None;
             }
             if let Some(expr) = expect_module_expr_arg(&args[0], "json", action, span, errors) {
-                infer_expr(
+                if let Some(ty) = infer_expr(
                     expr,
                     None,
                     symbols,
@@ -2497,7 +2733,9 @@ fn check_json_call(
                     in_let,
                     json_parse_types,
                     errors,
-                );
+                ) {
+                    validate_json_type(&ty, expr.span, &symbols.structs, &mut HashSet::new(), errors);
+                }
             }
             Some(VarType::Text)
         }
@@ -2535,6 +2773,7 @@ fn check_json_call(
                 );
                 return None;
             };
+            validate_json_type(ty, span, &symbols.structs, &mut HashSet::new(), errors);
             json_parse_types.insert((span.start, span.end), ty.clone());
             Some(ty.clone())
         }
@@ -3020,6 +3259,133 @@ fn extract_mutable_path(expr: &Expr) -> Option<(&str, Vec<MutablePathStep<'_>>)>
 }
 
 #[allow(clippy::too_many_arguments)]
+fn check_mutable_path_arg(
+    arg: &CallArg,
+    module: &str,
+    action: &str,
+    container_kind: &str,
+    let_hint: &str,
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<(VarType, Span)> {
+    if in_let {
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!(
+                    "Fórmula 'let' não pode chamar operação mutadora '{}:{}'",
+                    module, action
+                ),
+            )
+            .with_hint(let_hint),
+        );
+        return None;
+    }
+
+    let expr = expect_module_expr_arg(arg, module, action, span, errors)?;
+    let Some((root_name, steps)) = extract_mutable_path(expr) else {
+        errors.push(SemanticError::new(
+            "E032",
+            expr.span,
+            format!(
+                "Ação '{}:{}' exige um caminho de {} mutável como primeiro argumento",
+                module, action, container_kind
+            ),
+        ));
+        return None;
+    };
+    let mut current_ty = check_mutable_target(
+        root_name,
+        expr.span,
+        &format!("{}:{}", module, action),
+        symbols,
+        let_targets,
+        locals,
+        fn_ctx,
+        errors,
+    )?;
+
+    for step in steps {
+        match step {
+            MutablePathStep::Field(field, step_span) => {
+                let VarType::Struct(struct_name) = current_ty else {
+                    errors.push(SemanticError::new(
+                        "E031",
+                        step_span,
+                        format!(
+                            "Acesso a campo '.{}' em '{}:{}' exige uma struct, recebido {:?}",
+                            field, module, action, current_ty
+                        ),
+                    ));
+                    return None;
+                };
+                let info = symbols.structs.get(&struct_name)?;
+                let Some(field_ty) = info.field_map.get(field) else {
+                    errors.push(SemanticError::new(
+                        "E038",
+                        step_span,
+                        format!("Struct '{}' não possui o campo '{}'", struct_name, field),
+                    ));
+                    return None;
+                };
+                current_ty = field_ty.clone();
+            }
+            MutablePathStep::Index(idx_expr, step_span) => {
+                let (expected_idx_ty, next_ty, container_label) = match current_ty {
+                    VarType::List(inner) => (VarType::Num, *inner, "lista"),
+                    VarType::Map(k, v) => (*k, *v, "mapa"),
+                    other => {
+                        errors.push(SemanticError::new(
+                            "E031",
+                            step_span,
+                            format!(
+                                "Indexação em '{}:{}' exige uma lista ou mapa, recebido {:?}",
+                                module, action, other
+                            ),
+                        ));
+                        return None;
+                    }
+                };
+                if let Some(idx_ty) = infer_expr(
+                    idx_expr,
+                    Some(&expected_idx_ty),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                ) {
+                    if idx_ty != expected_idx_ty {
+                        push_type_mismatch(
+                            errors,
+                            idx_expr.span,
+                            format!(
+                                "Índice de {} em '{}:{}' deve ser {:?}, recebido {:?}",
+                                container_label, module, action, expected_idx_ty, idx_ty
+                            ),
+                            &expected_idx_ty,
+                            &idx_ty,
+                        );
+                    }
+                }
+                current_ty = next_ty;
+            }
+        }
+    }
+
+    Some((current_ty, expr.span))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_mutable_list_arg(
     arg: &CallArg,
     action: &str,
@@ -3032,63 +3398,172 @@ fn check_mutable_list_arg(
     json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
 ) -> Option<VarType> {
-    if in_let {
-        errors.push(
-            SemanticError::new(
-                "E034",
-                span,
-                format!(
-                    "Fórmula 'let' não pode chamar operação mutadora 'list:{}'",
-                    action
-                ),
-            )
-            .with_hint("Use operações puras de 'list:' (list:len, list:slice, list:concat) dentro de 'let'."),
-        );
-        return None;
-    }
-
-    let expr = expect_list_expr_arg(arg, action, span, errors)?;
-    let Some((root_name, steps)) = extract_mutable_path(expr) else {
-        errors.push(SemanticError::new("E032", expr.span, format!(
-                "Ação 'list:{}' exige um caminho de lista mutável como primeiro argumento",
-                action
-            )));
-        return None;
-    };
-    let mut current_ty = check_mutable_target(
-        root_name,
-        expr.span,
-        &format!("list:{}", action),
+    let (current_ty, expr_span) = check_mutable_path_arg(
+        arg,
+        "list",
+        action,
+        "lista",
+        "Use operações puras de 'list:' (list:len, list:slice, list:concat) dentro de 'let'.",
+        span,
         symbols,
         let_targets,
         locals,
         fn_ctx,
+        in_let,
+        json_parse_types,
         errors,
     )?;
 
-    for step in steps {
-        match step {
-            MutablePathStep::Field(field, step_span) => {
-                let VarType::Struct(struct_name) = current_ty else {
-                    errors.push(SemanticError::new("E031", step_span, format!(
-                            "Acesso a campo '.{}' em 'list:{}' exige uma struct, recebido {:?}",
-                            field, action, current_ty
-                        )));
-                    return None;
-                };
-                let info = symbols.structs.get(&struct_name)?;
-                let Some(field_ty) = info.field_map.get(field) else {
-                    errors.push(SemanticError::new("E038", step_span, format!(
-                            "Struct '{}' não possui o campo '{}'",
-                            struct_name, field
-                        )));
-                    return None;
-                };
-                current_ty = field_ty.clone();
+    match current_ty {
+        VarType::List(inner) => Some(*inner),
+        other => {
+            errors.push(SemanticError::new(
+                "E031",
+                expr_span,
+                format!(
+                    "Ação 'list:{}' exige uma lista (list<T>), recebido {:?}",
+                    action, other
+                ),
+            ));
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_mutable_map_arg(
+    arg: &CallArg,
+    action: &str,
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<(VarType, VarType)> {
+    let (current_ty, expr_span) = check_mutable_path_arg(
+        arg,
+        "map",
+        action,
+        "mapa",
+        "Use operações puras de 'map:' (map:len, map:has, map:getOr, map:keys, map:values) dentro de 'let'.",
+        span,
+        symbols,
+        let_targets,
+        locals,
+        fn_ctx,
+        in_let,
+        json_parse_types,
+        errors,
+    )?;
+
+    match current_ty {
+        VarType::Map(k, v) => Some((*k, *v)),
+        other => {
+            errors.push(SemanticError::new(
+                "E031",
+                expr_span,
+                format!(
+                    "Ação 'map:{}' exige um mapa (map<K, V>), recebido {:?}",
+                    action, other
+                ),
+            ));
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_map_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    expected: Option<&VarType>,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    let expect_map_arg = |arg: &CallArg,
+                          errors: &mut Vec<SemanticError>,
+                          json_parse_types: &mut HashMap<(usize, usize), VarType>|
+     -> Option<(VarType, VarType)> {
+        let expr = expect_module_expr_arg(arg, "map", action, span, errors)?;
+        match infer_expr(
+            expr,
+            None,
+            symbols,
+            let_targets,
+            locals,
+            fn_ctx,
+            in_let,
+            json_parse_types,
+            errors,
+        ) {
+            Some(VarType::Map(k, v)) => Some((*k, *v)),
+            Some(other) => {
+                errors.push(SemanticError::new(
+                    "E031",
+                    expr.span,
+                    format!(
+                        "'map:{}' exige um mapa (map<K, V>), recebido {:?}",
+                        action, other
+                    ),
+                ));
+                None
             }
-            MutablePathStep::Index(idx_expr, step_span) => {
-                if let Some(idx_ty) = infer_expr(
-                    idx_expr,
+            None => None,
+        }
+    };
+
+    match action {
+        "len" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:len' espera 1 argumento, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            expect_map_arg(&args[0], errors, json_parse_types)?;
+            Some(VarType::Num)
+        }
+        "has" => {
+            if args.len() != 2 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:has' espera 2 argumentos, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let kv = expect_map_arg(&args[0], errors, json_parse_types);
+            if let Some((ref k_ty, _)) = kv {
+                check_typed_arg(
+                    &args[1],
+                    "map",
+                    action,
+                    "chave",
+                    k_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            } else if let Some(k_expr) = expect_module_expr_arg(&args[1], "map", action, span, errors) {
+                infer_expr(
+                    k_expr,
                     None,
                     symbols,
                     let_targets,
@@ -3097,39 +3572,286 @@ fn check_mutable_list_arg(
                     in_let,
                     json_parse_types,
                     errors,
-                ) {
-                    if idx_ty != VarType::Num {
-                        push_type_mismatch(
-                            errors,
-                            idx_expr.span,
-                            format!(
-                                "Índice de lista em 'list:{}' deve ser Num, recebido {:?}",
-                                action, idx_ty
-                            ),
-                            &VarType::Num,
-                            &idx_ty,
-                        );
-                    }
+                );
+            }
+            Some(VarType::Bool)
+        }
+        "getOr" => {
+            if args.len() != 3 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:getOr' espera 3 argumentos, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let kv = expect_map_arg(&args[0], errors, json_parse_types);
+            if let Some((ref k_ty, ref v_ty)) = kv {
+                check_typed_arg(
+                    &args[1],
+                    "map",
+                    action,
+                    "chave",
+                    k_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+                check_typed_arg(
+                    &args[2],
+                    "map",
+                    action,
+                    "valor padrão",
+                    v_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+                Some(v_ty.clone())
+            } else {
+                if let Some(k_expr) = expect_module_expr_arg(&args[1], "map", action, span, errors) {
+                    infer_expr(
+                        k_expr,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
                 }
-                let VarType::List(inner) = current_ty else {
-                    errors.push(SemanticError::new("E031", step_span, format!(
-                            "Indexação em 'list:{}' exige uma lista, recebido {:?}",
-                            action, current_ty
-                        )));
-                    return None;
-                };
-                current_ty = *inner;
+                if let Some(f_expr) = expect_module_expr_arg(&args[2], "map", action, span, errors) {
+                    infer_expr(
+                        f_expr,
+                        expected,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
+                }
+                None
             }
         }
-    }
-
-    match current_ty {
-        VarType::List(inner) => Some(*inner),
-        other => {
-            errors.push(SemanticError::new("E031", expr.span, format!(
-                    "Ação 'list:{}' exige uma lista (list<T>), recebido {:?}",
-                    action, other
-                )));
+        "keys" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:keys' espera 1 argumento, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let (k_ty, _) = expect_map_arg(&args[0], errors, json_parse_types)?;
+            Some(VarType::List(Box::new(k_ty)))
+        }
+        "values" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:values' espera 1 argumento, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let (_, v_ty) = expect_map_arg(&args[0], errors, json_parse_types)?;
+            Some(VarType::List(Box::new(v_ty)))
+        }
+        "set" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    "Ação 'map:set' não retorna valor e não pode ser usada em expressão",
+                ));
+            }
+            if args.len() != 3 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:set' espera 3 argumentos, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let kv = check_mutable_map_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            if let Some((ref k_ty, ref v_ty)) = kv {
+                check_typed_arg(
+                    &args[1],
+                    "map",
+                    action,
+                    "chave",
+                    k_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+                check_typed_arg(
+                    &args[2],
+                    "map",
+                    action,
+                    "valor",
+                    v_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            } else {
+                if let Some(k_expr) = expect_module_expr_arg(&args[1], "map", action, span, errors) {
+                    infer_expr(
+                        k_expr,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
+                }
+                if let Some(v_expr) = expect_module_expr_arg(&args[2], "map", action, span, errors) {
+                    infer_expr(
+                        v_expr,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
+                }
+            }
+            None
+        }
+        "remove" => {
+            if args.len() != 2 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:remove' espera 2 argumentos, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            let kv = check_mutable_map_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            if let Some((ref k_ty, _)) = kv {
+                check_typed_arg(
+                    &args[1],
+                    "map",
+                    action,
+                    "chave",
+                    k_ty,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            } else if let Some(k_expr) = expect_module_expr_arg(&args[1], "map", action, span, errors) {
+                infer_expr(
+                    k_expr,
+                    None,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            }
+            Some(VarType::Bool)
+        }
+        "clear" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    "Ação 'map:clear' não retorna valor e não pode ser usada em expressão",
+                ));
+            }
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!("'map:clear' espera 1 argumento, mas recebeu {}", args.len()),
+                ));
+                return None;
+            }
+            check_mutable_map_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        _ => {
+            errors.push(
+                SemanticError::new(
+                    "E037",
+                    span,
+                    format!("Ação desconhecida 'map:{}'", action),
+                )
+                .with_hint("Ações disponíveis em 'map:': len, has, getOr, keys, values, set, remove, clear."),
+            );
             None
         }
     }

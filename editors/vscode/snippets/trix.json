@@ -111,6 +111,16 @@
     "body": "list<${1|num,text,char,bool|}>: $0",
     "description": "Declaração de lista tipada list<T> com ':' e espaço"
   },
+  "Type map": {
+    "prefix": "map",
+    "body": "map<${1|text,num,char,bool|}, ${2:num}>: $0",
+    "description": "Declaração de mapa tipado map<K, V> com ':' e espaço"
+  },
+  "Map Literal": {
+    "prefix": "map-lit",
+    "body": "map(${1:'k'} = ${2:v})$0",
+    "description": "Literal de mapa tipado map(chave = valor)"
+  },
   "Attribute Assignment": {
     "prefix": [
       "attribute",

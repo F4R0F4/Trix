@@ -150,7 +150,7 @@ impl Parser {
 
         let is_param_start = match self.peek_kind() {
             TokenKind::Num | TokenKind::Char | TokenKind::Bool => true,
-            TokenKind::Text | TokenKind::List => !is_module_call,
+            TokenKind::Text | TokenKind::List | TokenKind::Map => !is_module_call,
             TokenKind::Ident(_) => {
                 matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
                     && matches!(self.peek_at(2).map(|t| &t.kind), Some(TokenKind::Ident(_)))
@@ -235,21 +235,25 @@ impl Parser {
             TokenKind::List => {
                 self.expect(&TokenKind::Lt, "Esperado '<' após 'list'")?;
                 self.skip_newlines();
-                let inner_tok = self.peek().clone();
-                if inner_tok.kind == TokenKind::List {
-                    return Err(ParseError {
-                        code: "E012",
-                        message: "Listas multidimensionais ('list<list<...>>') não são suportadas na Trix".to_string(),
-                        hint: None,
-                        span: inner_tok.span,
-                        line: inner_tok.line,
-                        col: inner_tok.col,
-                    });
-                }
                 let inner = self.parse_var_type("Tipo de elemento inválido em 'list<...>'")?;
                 self.skip_newlines();
                 self.expect(&TokenKind::Gt, "Esperado '>' fechando tipo 'list<...>'")?;
                 Ok(VarType::List(Box::new(inner)))
+            }
+            TokenKind::Map => {
+                self.expect(&TokenKind::Lt, "Esperado '<' após 'map'")?;
+                self.skip_newlines();
+                let key_type = self.parse_var_type("Tipo de chave inválido em 'map<...>'")?;
+                self.skip_newlines();
+                self.expect(
+                    &TokenKind::Comma,
+                    "Esperado ',' separando chave e valor em 'map<K, V>'",
+                )?;
+                self.skip_newlines();
+                let val_type = self.parse_var_type("Tipo de valor inválido em 'map<...>'")?;
+                self.skip_newlines();
+                self.expect(&TokenKind::Gt, "Esperado '>' fechando tipo 'map<...>'")?;
+                Ok(VarType::Map(Box::new(key_type), Box::new(val_type)))
             }
             TokenKind::Ident(name) => Ok(VarType::Struct(name)),
             other => Err(ParseError {
@@ -473,12 +477,15 @@ impl Parser {
                 })
             }
 
-            // list:acao(...) | text:acao(...)
-            TokenKind::List | TokenKind::Text if self.peek_next_is(&TokenKind::Colon) => {
-                let module = if matches!(self.advance().kind, TokenKind::List) {
-                    "list"
-                } else {
-                    "text"
+            // list:acao(...) | text:acao(...) | map:acao(...)
+            TokenKind::List | TokenKind::Text | TokenKind::Map
+                if self.peek_next_is(&TokenKind::Colon) =>
+            {
+                let module = match self.advance().kind {
+                    TokenKind::List => "list",
+                    TokenKind::Text => "text",
+                    TokenKind::Map => "map",
+                    _ => unreachable!(),
                 };
                 self.expect(&TokenKind::Colon, &format!("Esperado ':' após '{module}'"))?;
                 let action = self.expect_ident(&format!("Esperado ação após '{module}:'"))?;
@@ -855,6 +862,7 @@ impl Parser {
                 | TokenKind::LParen
                 | TokenKind::List
                 | TokenKind::Text
+                | TokenKind::Map
         )
     }
 
@@ -1069,11 +1077,14 @@ impl Parser {
                     span: Span { start, end },
                 }
             }
-            TokenKind::List | TokenKind::Text if self.peek_next_is(&TokenKind::Colon) => {
-                let module = if matches!(self.advance().kind, TokenKind::List) {
-                    "list"
-                } else {
-                    "text"
+            TokenKind::List | TokenKind::Text | TokenKind::Map
+                if self.peek_next_is(&TokenKind::Colon) =>
+            {
+                let module = match self.advance().kind {
+                    TokenKind::List => "list",
+                    TokenKind::Text => "text",
+                    TokenKind::Map => "map",
+                    _ => unreachable!(),
                 };
                 self.expect(&TokenKind::Colon, &format!("Esperado ':' após '{module}'"))?;
                 let action = self.expect_ident(&format!("Esperado ação após '{module}:'"))?;
@@ -1085,6 +1096,76 @@ impl Parser {
                         action,
                         args,
                     },
+                    span: Span {
+                        start: tok.span.start,
+                        end,
+                    },
+                }
+            }
+            TokenKind::Map if self.peek_next_is(&TokenKind::LParen) => {
+                self.advance(); // consome 'map'
+                self.expect(&TokenKind::LParen, "Esperado '(' após 'map'")?;
+                self.skip_newlines();
+                let mut entries = Vec::new();
+                while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                    let is_ident_colon_mistake = matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
+                        && !(matches!(
+                            self.peek_at(2).map(|t| &t.kind),
+                            Some(TokenKind::Ident(_))
+                        ) && matches!(
+                            self.peek_at(3).map(|t| &t.kind),
+                            Some(TokenKind::LParen)
+                        ));
+                    if is_ident_colon_mistake {
+                        let colon_tok = self.peek_at(1).unwrap().clone();
+                        return Err(ParseError {
+                            code: "E011",
+                            message: "Literal de map usa ':' em vez de '=' na entrada".to_string(),
+                            hint: Some(
+                                "Literais de map usam '=' em vez de ':': map(chave = valor)."
+                                    .to_string(),
+                            ),
+                            span: colon_tok.span,
+                            line: colon_tok.line,
+                            col: colon_tok.col,
+                        });
+                    }
+                    let key = self.parse_expr()?;
+                    self.skip_newlines();
+                    if self.check(&TokenKind::Colon) {
+                        let colon_tok = self.peek().clone();
+                        return Err(ParseError {
+                            code: "E011",
+                            message: "Literal de map usa ':' em vez de '=' na entrada".to_string(),
+                            hint: Some(
+                                "Literais de map usam '=' em vez de ':': map(chave = valor)."
+                                    .to_string(),
+                            ),
+                            span: colon_tok.span,
+                            line: colon_tok.line,
+                            col: colon_tok.col,
+                        });
+                    }
+                    self.expect(
+                        &TokenKind::Assign,
+                        "Esperado '=' após chave no literal de map",
+                    )?;
+                    self.skip_newlines();
+                    let val = self.parse_expr()?;
+                    entries.push((key, val));
+                    self.skip_newlines();
+                    if !self.match_kind(&TokenKind::Comma) {
+                        break;
+                    }
+                    self.skip_newlines();
+                }
+                let end = self
+                    .expect(&TokenKind::RParen, "Esperado ')' fechando literal de map")?
+                    .span
+                    .end;
+                Expr {
+                    kind: ExprKind::MapLit(entries),
                     span: Span {
                         start: tok.span.start,
                         end,

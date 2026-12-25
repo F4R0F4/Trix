@@ -200,6 +200,7 @@ fn default_value_js(var_type: &VarType) -> String {
         VarType::Text | VarType::Char => "\"\"".to_string(),
         VarType::Bool => "false".to_string(),
         VarType::List(_) => "[]".to_string(),
+        VarType::Map(_, _) => "new Map()".to_string(),
         VarType::Struct(name) => format!("_default_{name}()"),
     }
 }
@@ -213,7 +214,7 @@ fn var_ref(name: &str, locals: &HashSet<String>) -> String {
 }
 
 fn is_sync_call(module: &str, action: &str) -> bool {
-    matches!(module, "list" | "math" | "text" | "json" | "convert")
+    matches!(module, "list" | "map" | "math" | "text" | "json" | "convert")
         || (module == "time" && action == "now")
 }
 
@@ -257,6 +258,9 @@ fn expr_contains_call(expr: &Expr) -> bool {
         }
         ExprKind::FnCall { args, .. } => args.iter().any(expr_contains_call),
         ExprKind::ListLit(elems) => elems.iter().any(expr_contains_call),
+        ExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_contains_call(k) || expr_contains_call(v)),
         ExprKind::Index { target, index } => {
             expr_contains_call(target) || expr_contains_call(index)
         }
@@ -276,6 +280,9 @@ fn emit_json_schema(ty: &VarType, ctx: &SemanticContext) -> String {
         VarType::Bool => "{ kind: \"bool\" }".to_string(),
         VarType::List(inner) => {
             format!("{{ kind: \"list\", item: {} }}", emit_json_schema(inner, ctx))
+        }
+        VarType::Map(_, val) => {
+            format!("{{ kind: \"map\", value: {} }}", emit_json_schema(val, ctx))
         }
         VarType::Struct(name) => {
             let fields_js = ctx
@@ -874,6 +881,24 @@ fn emit_expr(
                 .join(", ");
             format!("[{emitted}]")
         }
+        ExprKind::MapLit(entries) => {
+            if entries.is_empty() {
+                "new Map()".to_string()
+            } else {
+                let emitted = entries
+                    .iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "[{}, {}]",
+                            emit_expr(k, locals, struct_names, ctx, in_block),
+                            emit_expr(v, locals, struct_names, ctx, in_block)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("new Map([{emitted}])")
+            }
+        }
         ExprKind::Index { target, index } => {
             format!(
                 "_list.get({}, {})",
@@ -1047,12 +1072,14 @@ const _console = {
 
 const _list = {
   get(arr, idx) {
+    if (arr instanceof Map) return _map.get(arr, idx);
     if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
       throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
     }
     return arr[idx];
   },
   set(arr, idx, val) {
+    if (arr instanceof Map) { _map.set(arr, idx, val); return; }
     if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
       throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
     }
@@ -1075,6 +1102,23 @@ const _list = {
   clear(arr) { arr.length = 0; },
   slice(arr, start, end) { return arr.slice(start, end); },
   concat(a, b) { return a.concat(b); },
+};
+
+const _map = {
+  get(m, k) {
+    if (!m.has(k)) {
+      throw new RangeError(`Map key not found: ${String(k)}`);
+    }
+    return m.get(k);
+  },
+  set(m, k, v) { m.set(k, v); },
+  remove(m, k) { return m.delete(k); },
+  clear(m) { m.clear(); },
+  len(m) { return m.size; },
+  has(m, k) { return m.has(k); },
+  getOr(m, k, fallback) { return m.has(k) ? m.get(k) : fallback; },
+  keys(m) { return Array.from(m.keys()); },
+  values(m) { return Array.from(m.values()); },
 };
 
 const _math = {
@@ -1121,32 +1165,48 @@ function _validateJsonSchema(val, schema, path = "$") {
         throw new TypeError(`JSON schema mismatch at ${path}: expected bool, got ${typeof val}`);
       }
       return val;
-    case "list":
+    case "list": {
       if (!Array.isArray(val)) {
         throw new TypeError(`JSON schema mismatch at ${path}: expected list (array), got ${val === null ? "null" : typeof val}`);
       }
+      const out = new Array(val.length);
       for (let i = 0; i < val.length; i++) {
-        _validateJsonSchema(val[i], schema.item, `${path}[${i}]`);
+        out[i] = _validateJsonSchema(val[i], schema.item, `${path}[${i}]`);
       }
-      return val;
-    case "struct":
+      return out;
+    }
+    case "map": {
+      if (val === null || typeof val !== "object" || Array.isArray(val)) {
+        throw new TypeError(`JSON schema mismatch at ${path}: expected map (object), got ${val === null ? "null" : Array.isArray(val) ? "array" : typeof val}`);
+      }
+      const out = new Map();
+      for (const [k, v] of Object.entries(val)) {
+        out.set(k, _validateJsonSchema(v, schema.value, `${path}.${k}`));
+      }
+      return out;
+    }
+    case "struct": {
       if (val === null || typeof val !== "object" || Array.isArray(val)) {
         throw new TypeError(`JSON schema mismatch at ${path}: expected struct ${schema.name} (object), got ${val === null ? "null" : Array.isArray(val) ? "array" : typeof val}`);
       }
+      const out = {};
       for (const [field, fieldSchema] of Object.entries(schema.fields)) {
         if (!Object.prototype.hasOwnProperty.call(val, field)) {
           throw new TypeError(`JSON schema mismatch at ${path}: missing required field '${field}' for struct ${schema.name}`);
         }
-        _validateJsonSchema(val[field], fieldSchema, `${path}.${field}`);
+        out[field] = _validateJsonSchema(val[field], fieldSchema, `${path}.${field}`);
       }
-      return val;
+      return out;
+    }
     default:
       throw new TypeError(`Unknown JSON schema kind at ${path}: ${schema.kind}`);
   }
 }
 
 const _json = {
-  stringify(val) { return JSON.stringify(val); },
+  stringify(val) {
+    return JSON.stringify(val, (_, v) => (v instanceof Map ? Object.fromEntries(v) : v));
+  },
   parse(raw, schema) {
     const parsed = JSON.parse(raw);
     return _validateJsonSchema(parsed, schema);

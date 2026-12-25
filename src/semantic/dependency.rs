@@ -174,6 +174,12 @@ fn collect_expr_idents(expr: &Expr, out: &mut HashSet<String>) {
                 collect_expr_idents(elem, out);
             }
         }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                collect_expr_idents(k, out);
+                collect_expr_idents(v, out);
+            }
+        }
         ExprKind::Index { target, index } => {
             collect_expr_idents(target, out);
             collect_expr_idents(index, out);

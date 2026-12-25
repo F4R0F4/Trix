@@ -4,6 +4,24 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.2.0] - 2026-12-25
+
+### Adicionado
+- **Mapas tipados `map<K, V>` (`src/lexer.rs`, `src/parser/*`, `src/semantic/*`, `src/codegen/javascript.rs`):**
+  - Nova palavra reservada `map` (32 palavras reservadas), tipo `map<K, V>` com chaves primitivas (`num`, `text`, `char`, `bool`) e erro `E031` + `hint` para chaves não primitivas (`list`/`struct`/`map`).
+  - Literais `map(k1 = v1, k2 = v2)` (com suporte a múltiplas linhas e vírgula final opcional) e `map()` vazio com inferência contextual (`E038` + `hint` sem contexto; `E011` + `hint` ao usar `:` no lugar de `=`; `E001` em `{}` sugerindo `map(...)`).
+  - Indexação segura `m[k]` (lançando `RangeError` em chave ausente, capturável via `try`/`catch`) e escrita/mutação encadeada `attribute:byId[id].paid = true`, `attribute:byId[id].tags[0] = 'x'`.
+- **Módulo nativo síncrono `map:` (`src/semantic/type_checker.rs`, `src/codegen/javascript.rs`):**
+  - Operações puras (permitidas em blocos, `fn` e `let`): `map:len`, `map:has`, `map:getOr`, `map:keys`, `map:values`.
+  - Operações mutadoras (suporte a caminhos mutáveis; bloqueadas em `let`, parâmetros e globais em `fn`): `map:set`, `map:remove` (stmt ou expr, retornando `bool`) e `map:clear`.
+- **Coleções recursivas arbitrárias (`list<list<T>>`, `list<map<K, V>>`, `map<K, list<T>>`):**
+  - Removida a restrição 1D em `list<T>`, com indexação/mutação encadeada (`matrix[i][j]`, `attribute:matrix[i][j] = 99`) e detecção recursiva de ciclos em `struct` (`E035`) atravessando `list` e `map`.
+- **Suporte a `map<text, V>` e coleções aninhadas em `json:stringify` / `json:parse`:**
+  - Serialização recursiva de `Map` para objeto JSON e validação/reconstrução em `new Map(...)` no `json:parse`, rejeitando estaticamente `map<K, V>` com `K != text` (`E031` + `hint`).
+- **Extensão VS Code `1.2.0` (`editors/vscode/`):**
+  - Highlight de `map` em `storage.type.trix` e `#module-calls`, autocomplete completo das 8 ações de `map:` e snippets `map` / `map-lit`.
+- **Exemplo, testes e documentação:** novo demo `examples/v12_demo.txr`, suíte `tests/map_and_nested_tests.rs` (146 testes totais) e atualização de `SPEC.md`, `docs/REFERENCE.md`, `README.md` e `AI_CONTEXT.md`.
+
 ## [1.1.0] - 2026-12-25
 
 ### Adicionado

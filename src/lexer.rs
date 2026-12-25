@@ -13,6 +13,7 @@ pub enum TokenKind {
     Char,
     Bool,
     List,
+    Map,
     Struct,
     Let,
     Attribute,
@@ -301,6 +302,7 @@ impl<'a> Lexer<'a> {
                         "char" => TokenKind::Char,
                         "bool" => TokenKind::Bool,
                         "list" => TokenKind::List,
+                        "map" => TokenKind::Map,
                         "struct" => TokenKind::Struct,
                         "let" => TokenKind::Let,
                         "attribute" => TokenKind::Attribute,
@@ -335,7 +337,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     let hint = match other {
                         '{' | '}' => Some(
-                            "Trix usa parênteses '(...)' em vez de chaves '{}' para delimitar blocos."
+                            "Trix não usa chaves '{ ... }'; use parênteses '(...)' para blocos ou 'map(chave = valor)' para mapas."
                                 .to_string(),
                         ),
                         ';' => Some(
@@ -608,10 +610,12 @@ mod tests {
         let e_brace = Lexer::new("{").tokenize().unwrap_err();
         assert_eq!(e_brace.code, "E001");
         assert!(e_brace.hint.as_deref().unwrap().contains("(...)"));
+        assert!(e_brace.hint.as_deref().unwrap().contains("map(chave = valor)"));
 
         let e_rbrace = Lexer::new("}").tokenize().unwrap_err();
         assert_eq!(e_rbrace.code, "E001");
         assert!(e_rbrace.hint.as_deref().unwrap().contains("(...)"));
+        assert!(e_rbrace.hint.as_deref().unwrap().contains("map(chave = valor)"));
 
         let e_semi = Lexer::new(";").tokenize().unwrap_err();
         assert_eq!(e_semi.code, "E001");
@@ -805,6 +809,55 @@ mod tests {
 
         let err = Lexer::new_with_offset("  @", base).tokenize().unwrap_err();
         assert_eq!(err.span, Span { start: 102, end: 103 });
+    }
+
+    #[test]
+    fn map_and_nested_angle_bracket_tokens() {
+        assert_eq!(
+            kinds("map<text, list<num>>: m = map('a' = [1]) map:len(m)"),
+            vec![
+                TokenKind::Map,
+                TokenKind::Lt,
+                TokenKind::Text,
+                TokenKind::Comma,
+                TokenKind::List,
+                TokenKind::Lt,
+                TokenKind::Num,
+                TokenKind::Gt,
+                TokenKind::Gt,
+                TokenKind::Colon,
+                TokenKind::Ident("m".into()),
+                TokenKind::Assign,
+                TokenKind::Map,
+                TokenKind::LParen,
+                TokenKind::StringLit("a".into()),
+                TokenKind::Assign,
+                TokenKind::LBracket,
+                TokenKind::Number(1.0),
+                TokenKind::RBracket,
+                TokenKind::RParen,
+                TokenKind::Map,
+                TokenKind::Colon,
+                TokenKind::Ident("len".into()),
+                TokenKind::LParen,
+                TokenKind::Ident("m".into()),
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
+        assert_eq!(
+            kinds("list<list<num>>"),
+            vec![
+                TokenKind::List,
+                TokenKind::Lt,
+                TokenKind::List,
+                TokenKind::Lt,
+                TokenKind::Num,
+                TokenKind::Gt,
+                TokenKind::Gt,
+                TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

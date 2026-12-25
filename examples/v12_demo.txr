@@ -1,0 +1,66 @@
+<> Demo Trix v1.2.0 — map<K, V>, módulo map:, list<list<T>> e JSON com mapas
+
+struct Expense(
+  text: title
+  num: amount
+  bool: paid
+)
+
+fn totalPaid(map<text, Expense>: book) -> num (
+  vars(
+    num: sum
+    list<Expense>: items
+  )
+  attribute:items = map:values(book)
+  for (item in items) (
+    if item.paid then
+      attribute:sum = sum + item.amount
+    end
+  )
+  return sum
+)
+
+vars(
+  map<text, Expense>: expenses, restored
+  list<list<num>>: matrix
+  num: paidTotal, count, missingFallback
+  text: encoded
+  bool: removed
+  Expense: missingExp
+)
+
+main(
+  let (map:len(expenses) = count)
+  let (totalPaid(expenses) = paidTotal)
+
+  attribute:expenses = map(
+    'rent' = Expense(title = 'Aluguel', amount = 1200, paid = true),
+    'net' = Expense(title = 'Internet', amount = 150, paid = false)
+  )
+  map:set(expenses, 'food', Expense(title = 'Mercado', amount = 450, paid = true))
+  attribute:expenses['net'].paid = true
+
+  console:printLine('1. map + let + fn: count=' count ', paidTotal=' paidTotal)
+
+  attribute:matrix = [[1, 2, 3], [4, 5, 6]]
+  attribute:matrix[1][2] = 60
+  console:printLine('2. matrix[1][2]=' (matrix[1][2]))
+
+  attribute:encoded = json:stringify(expenses)
+  attribute:restored = json:parse(encoded)
+  console:printLine('3. json roundtrip: keys=' (text:join(map:keys(restored), ',')) ', rent=' (restored['rent'].amount))
+
+  attribute:missingFallback = map:getOr(map('a' = 10), 'z', -1)
+  attribute:removed = map:remove(expenses, 'food')
+  console:printLine('4. getOr=' missingFallback ', removed=' removed ', remaining=' count)
+
+  try (
+    attribute:missingExp = expenses['ghost']
+  ) catch (err) (
+    console:printLine('5. RangeError capturado: ' err)
+  )
+
+  console:printLine('v12_demo done')
+)
+
+load:main()

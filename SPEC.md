@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.1.0`)
+# Trix Language Specification (`v1.2.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -166,10 +166,11 @@ Todas as variáveis de estado são declaradas dentro de `vars( ... )`, agrupadas
 | `text` | `string` | `""` |
 | `char` | `string` (1 caractere) | `""` |
 | `bool` | `boolean` | `false` |
-| `list<T>` | `Array<T>` (1D) | `[]` |
+| `list<T>` | `Array<T>` | `[]` |
+| `map<K, V>` | `Map<K, V>` | `new Map()` |
 | `Nome` (`struct`) | `Object` | `_default_Nome()` |
 
-> Na `v0.5`, listas **unidimensionais (1D)** suportam tipos escalares e `struct` declaradas (`list<num>`, `list<text>`, `list<char>`, `list<bool>`, `list<User>`). Listas aninhadas (`list<list<T>>`) continuam fora de escopo nesta versão.
+> A partir da `v1.2.0`, `list<T>` é recursivo (suportando `list<list<T>>`, `list<map<K, V>>`, `list<User>`, etc.) e `map<K, V>` aceita chaves primitivas (`text`, `num`, `char`, `bool`) e qualquer tipo válido em `V`.
 
 ```trix
 vars(
@@ -185,7 +186,9 @@ vars(
 - Atribuir um valor de tipo incompatível (ex.: `attribute:age = 'Arthur'` quando `age` é `num`) gera erro de compilação.
 - Uma variável só pode receber o resultado de um comando `console:read*` compatível com o seu tipo (`read` -> `text`, `readNum` -> `num`, `readChar`/`readKey` -> `char`, `readBool` -> `bool`).
 
-### 2.1 Listas Tipadas 1D (`list<T>`) (`v0.4`)
+### 2.1 Listas Tipadas (`list<T>`) (`v0.4`–`v1.2`)
+
+- **Recursividade (`v1.2.0`):** `T` pode ser qualquer tipo válido — escalares, `struct`, `list<U>` (`list<list<T>>`) ou `map<K, V>` (`list<map<K, V>>`). Indexação e mutação suportam encadeamento arbitrário (`matrix[i][j]`, `attribute:matrix[i][j] = 1`).
 
 - **Declaração e literais:**
   ```trix
@@ -254,6 +257,50 @@ vars(
   - `list<User>`: suporta literais `[User(...)]`, `list:push`/`pop`/`len`/`slice`/`concat`/`clear` e `for (u in users) ( console:printLine(u.name) )`.
   - `fn` (pureza estrita): pode receber `User` ou `list<User>` como parâmetros **somente-leitura** (proibido `attribute:u.age = ...` em parâmetros), construir `User(...)`, mutar apenas `vars( User: local )` locais da própria `fn` e retornar `User` ou escalar.
   - `let`: pode ler `user.age`, `users[0].name` ou chamar `fn` puras sobre structs/listas; o grafo de dependências rastreia os identificadores base para detecção de ciclos.
+
+### 2.3 Mapas Tipados (`map<K, V>`) (`v1.2.0`)
+
+Mapas associativos tipados, sem `{}` nem `;`, representados em runtime por `Map` nativo do JavaScript (valor padrão `new Map()`, preservando os tipos reais de chaves `num`/`bool` sem coerção para string):
+
+- **Restrição de chave e valor:**
+  - `K` deve ser estritamente primitivo (`text`, `num`, `char` ou `bool`), evitando armadilhas de identidade por referência. Chaves não primitivas (`list`, `struct`, `map`) geram erro semântico `E031` com `hint:`.
+  - `V` aceita qualquer tipo válido (escalar, `struct`, `list<T>` ou outro `map<K2, V2>`).
+- **Literais sem `{}`:**
+  - `map()` cria um mapa vazio e exige tipo esperado no contexto (`attribute:`, `return`, argumento de `fn`/`load:`, valor de `struct`/lista/mapa), assim como `[]`. Fora de contexto tipado, gera erro semântico `E038`.
+  - `map(k1 = v1, k2 = v2)` segue a mesma sintaxe `=` dos literais de `struct`; as chaves podem ser expressões arbitrárias de tipo `K` (ex.: `map('a' = 1, 'b' = 2)`, `map(1 = true, 2 = false)`), e todas as chaves/valores devem ser homogêneos.
+- **Indexação e mutação:**
+  - **Leitura:** `m[k]` exige `k: K` e retorna `V`. Se a chave não existir, lança `RangeError` explícito via helper `_map.get(m, k)` (preservando ausência de `null`/`undefined`).
+  - **Escrita:** `attribute:m[k] = v` insere ou atualiza a chave em caminho mutável, suportando encadeamento completo (`attribute:byId[id].paid = true`, `attribute:matrix[i][j] = 1`). Proibida em parâmetros, variáveis de `for`, `catch` e alvos de `let`.
+- **Módulo nativo síncrono `map:`** (rejeita argumentos interpolados; `map` também é aceito como módulo quando seguido de `:`):
+  | Comando Trix | Tipo de retorno | Natureza | Comportamento |
+  | --- | --- | --- | --- |
+  | `map:len(m)` | `num` | Puro | Retorna a quantidade de pares (`m.size`) |
+  | `map:has(m, k)` | `bool` | Puro | Indica se a chave `k: K` existe em `m` |
+  | `map:getOr(m, k, fallback)` | `V` | Puro | Retorna o valor de `k` ou `fallback: V` se ausente (sem lançar erro) |
+  | `map:keys(m)` | `list<K>` | Puro | Retorna nova lista com as chaves (`Array.from(m.keys())`) |
+  | `map:values(m)` | `list<V>` | Puro | Retorna nova lista com os valores (`Array.from(m.values())`) |
+  | `map:set(m, k, v)` | — | Mutador | Insere ou atualiza `k -> v` em `m` (exige caminho mutável) |
+  | `map:remove(m, k)` | `bool` | Mutador | Remove `k` e retorna `true` se existia (`m.delete(k)`) |
+  | `map:clear(m)` | — | Mutador | Remove todas as entradas in-place (`m.clear()`) |
+- **Uso com `fn` e `let`:**
+  - Ações puras (`map:len`, `map:has`, `map:getOr`, `map:keys`, `map:values`, `m[k]`) são permitidas em blocos, `fn` pura e fórmulas `let`.
+  - Mutadores (`map:set`, `map:remove`, `map:clear` e `attribute:m[k] = v`) exigem caminho mutável, são proibidos em `let` e, dentro de `fn` pura, aceitam apenas `vars(...)` local.
+  - O grafo de dependências de `let` rastreia identificadores base referenciados em `m[k]` e `map:*` para detecção de ciclos.
+
+```trix
+vars(
+  map<text, num>: scores
+  list<list<num>>: matrix
+)
+
+main(
+  attribute:scores = map('ana' = 10, 'beto' = 8)
+  attribute:scores['caio'] = 9
+  attribute:matrix = [[1, 2], [3, 4]]
+  attribute:matrix[1][0] = 99
+  console:printLine('ana=' (scores['ana']) ', dave=' (map:getOr(scores, 'dave', 0)))
+)
+```
 
 ## 3. Atribuição Reativa (attribute:) e Fórmulas Lazy (let)
 
@@ -554,13 +601,14 @@ Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`ma
 #### `json:` (síncrono e puro — 100% tipado, sem `any`)
 | Comando Trix | Assinatura | Comportamento |
 | --- | --- | --- |
-| `json:stringify(val)` | `T -> text` | Serializa escalar, `list<T>` ou `struct` para JSON |
+| `json:stringify(val)` | `T -> text` | Serializa escalar, `list<T>` (incl. aninhadas), `struct` ou `map<text, V>` para JSON |
 | `json:parse(raw)` | `text -> T` | Desserializa JSON com tipo esperado `T` no contexto e validação de schema em runtime |
 
 - **Tipagem estática de `json:parse(raw)`:**
   - Exige um tipo esperado `T` no contexto (`attribute:`, `return`, `let`, argumento de `fn`/`load:`). Fora de contexto tipado, gera erro semântico em tempo de compilação (não existe tipo `any` solto).
-  - O compilador gera `_json.parse(raw, <schema>)` usando a estrutura estática de `T` (escalares, `list<T>` e campos de `struct` recursivamente). Em runtime, valida o resultado de `JSON.parse(raw)` contra `<schema>` e lança `TypeError` se não corresponder a `T` (ou `SyntaxError` se o JSON for inválido).
+  - O compilador gera `_json.parse(raw, <schema>)` usando a estrutura estática de `T` (escalares, `list<T>` recursiva, `map<text, V>` e campos de `struct`). Em runtime, valida o resultado de `JSON.parse(raw)` contra `<schema>` e lança `TypeError` se não corresponder a `T` (ou `SyntaxError` se o JSON for inválido).
   - Para `struct`, `json:parse` valida todos os campos obrigatórios e ignora campos extras presentes no JSON.
+  - **Mapas em `json:` (`v1.2.0`):** `json:stringify` converte `Map` (`map<text, V>`) para objeto JSON `{}` e `json:parse` converte objeto JSON `{}` de volta para `Map` validando recursivamente cada valor `V`. Tentar usar `json:stringify` ou `json:parse` com `map<K, V>` onde `K != text` gera erro semântico `E031` com `hint:` explicando que chaves JSON devem ser `text`.
 
 #### `convert:` (síncrono e puro — permitido em blocos, `fn` e `let`) (`v1.1.0`)
 Conversões explícitas e seguras entre tipos primitivos (sem conversões implícitas silenciosas). Argumentos interpolados são rejeitados em tempo de compilação.
@@ -681,12 +729,12 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.1.0`)
+## 8. Convenções para o Compilador (`v1.2.0`)
 
-- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
-- **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v1.1.0 (planejado para `v1.2+`):** LSP completo (`tower-lsp`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
+- **Fora de escopo na v1.2.0 (planejado para `v1.3+`):** LSP completo (`tower-lsp`) e interop direta com pacotes npm externos.
 
 ## 9. CLI Oficial, Formatador e Diagnósticos (`v1.1.0`)
 
@@ -736,4 +784,5 @@ Erro semantico [E031] em app.txr:4:15: operador '+' aceita apenas 'num', mas rec
 - Uso de `+` com `text` (avisar que `+` é exclusivo de `num` e sugerir interpolação em `console:printLine` ou `text:join`).
 - Divergência entre `num`, `text`, `char` e `bool` (sugerir `convert:toText`, `convert:toNum` ou `convert:toBool`).
 - Uso de globais ou I/O em `fn` pura ou fórmula `let`, e `vars(...)`/`let` dentro de `if`/`while`/`for`/`try`/`catch`.
-- Uso de aspas duplas `"..."`, chaves `{}` ou ponto e vírgula `;` (sugerir `'...'` e `(...)`).
+- Uso de aspas duplas `"..."`, chaves `{}` ou ponto e vírgula `;` (sugerir `'...'`, `(...)` e, no caso de `{}` tentando criar mapa, `map(...)`).
+- Chave inválida em `map<K, V>` (`list`/`struct`/`map` em `K` → sugerir tipo primitivo `text`, `num`, `char` ou `bool`) e uso de `json:stringify`/`json:parse` com `map<K, V>` onde `K != text`.

@@ -291,6 +291,13 @@ impl SymbolTable {
     }
 }
 
+pub const MAP_KEY_HINT: &str =
+    "Chaves de map<K, V> devem ser tipos primitivos (text, num, char ou bool) para evitar comparação por referência.";
+
+pub fn is_primitive_map_key(ty: &VarType) -> bool {
+    matches!(ty, VarType::Num | VarType::Text | VarType::Char | VarType::Bool)
+}
+
 fn validate_type_exists(
     ty: &VarType,
     span: Span,
@@ -308,6 +315,19 @@ fn validate_type_exists(
             }
         }
         VarType::List(inner) => validate_type_exists(inner, span, structs, errors),
+        VarType::Map(key, val) => {
+            if !is_primitive_map_key(key) {
+                errors.push(
+                    SemanticError::new(
+                        "E031",
+                        span,
+                        format!("Chave de map<K, V> deve ser tipo primitivo, recebido {:?}", key),
+                    )
+                    .with_hint(MAP_KEY_HINT),
+                );
+            }
+            validate_type_exists(val, span, structs, errors);
+        }
         VarType::Num | VarType::Text | VarType::Char | VarType::Bool => {}
     }
 }
@@ -327,6 +347,18 @@ fn check_struct_cycles(structs: &HashMap<String, StructInfo>, errors: &mut Vec<S
     }
 }
 
+fn collect_struct_deps(ty: &VarType, out: &mut Vec<String>) {
+    match ty {
+        VarType::Struct(name) => out.push(name.clone()),
+        VarType::List(inner) => collect_struct_deps(inner, out),
+        VarType::Map(key, val) => {
+            collect_struct_deps(key, out);
+            collect_struct_deps(val, out);
+        }
+        VarType::Num | VarType::Text | VarType::Char | VarType::Bool => {}
+    }
+}
+
 fn dfs_struct(
     node: &str,
     structs: &HashMap<String, StructInfo>,
@@ -339,14 +371,16 @@ fn dfs_struct(
 
     if let Some(info) = structs.get(node) {
         for (_, field_ty) in &info.fields {
-            if let VarType::Struct(next) = field_ty {
-                if !structs.contains_key(next) {
+            let mut deps = Vec::new();
+            collect_struct_deps(field_ty, &mut deps);
+            for next in deps {
+                if !structs.contains_key(&next) {
                     continue;
                 }
-                match state.get(next).copied().unwrap_or(VisitState::Unvisited) {
-                    VisitState::Unvisited => dfs_struct(next, structs, state, stack, errors),
+                match state.get(&next).copied().unwrap_or(VisitState::Unvisited) {
+                    VisitState::Unvisited => dfs_struct(&next, structs, state, stack, errors),
                     VisitState::Visiting => {
-                        let cycle_start = stack.iter().position(|s| s == next).unwrap_or(0);
+                        let cycle_start = stack.iter().position(|s| s == &next).unwrap_or(0);
                         let mut cycle = stack[cycle_start..].to_vec();
                         cycle.push(next.clone());
                         errors.push(

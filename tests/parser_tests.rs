@@ -501,10 +501,32 @@ main(
 }
 
 #[test]
-fn rejects_nested_list_types() {
-    assert!(parse("vars(\n  list<list<num>>: matrix\n)").is_err());
-    assert!(parse("fn bad(list<list<text>>: m) -> num (\n  return 0\n)").is_err());
-    assert!(parse("fn badRet() -> list<list<bool>> (\n  return []\n)").is_err());
+fn accepts_nested_list_and_map_types() {
+    let prog = parse(
+        "vars(\n  list<list<num>>: matrix\n  list<map<text, num>>: rows\n  map<text, list<num>>: groups\n)\nfn ok(list<list<text>>: m) -> list<list<bool>> (\n  return []\n)\n",
+    )
+    .expect("tipos recursivos de list e map devem fazer parse na v1.2.0");
+    let TopLevelItem::VarsBlock(decls) = &prog.items[0] else {
+        panic!("Esperado VarsBlock");
+    };
+    assert_eq!(
+        decls[0].var_type,
+        VarType::List(Box::new(VarType::List(Box::new(VarType::Num))))
+    );
+    assert_eq!(
+        decls[1].var_type,
+        VarType::List(Box::new(VarType::Map(
+            Box::new(VarType::Text),
+            Box::new(VarType::Num)
+        )))
+    );
+    assert_eq!(
+        decls[2].var_type,
+        VarType::Map(
+            Box::new(VarType::Text),
+            Box::new(VarType::List(Box::new(VarType::Num)))
+        )
+    );
 }
 
 #[test]

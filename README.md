@@ -6,12 +6,16 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.1.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação em ~360 linhas).
+> **Referência rápida completa (`v1.2.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação).
 
-## Destaques da v1.1.0
+## Destaques da v1.2.0
 
+- **Mapas tipados `map<K, V>`, módulo nativo `map:` e coleções recursivas (`list<list<T>>`, `list<map<K, V>>`, `map<K, list<T>>`):**
+  - Nova palavra reservada `map` (32 reservadas), chaves primitivas (`num`, `text`, `char`, `bool`), literais `map(k = v)` / `map()`, indexação segura `m[k]` com `RangeError` em chave ausente, caminhos encadeados (`matrix[i][j]`, `byId[id].tags[0]`) e 8 ações síncronas em `map:` (`len`, `has`, `getOr`, `keys`, `values`, `set`, `remove`, `clear`).
+  - `json:stringify` e `json:parse` suportam recursivamente `list<list<T>>` e `map<text, V>` (rejeitando `K != text` em tempo de compilação com `E031`).
+  - Extensão VS Code `1.2.0` com highlight, snippets (`map`, `map-lit`) e autocomplete completo para `map:`.
 - **Diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos) e `trix check --json`:**
-  - Todos os erros léxicos, sintáticos, de loader e semânticos emitem código `E0xx` e dicas acionáveis (`hint:`), com suporte a `trix check --json <arquivo.txr>` (JSON estruturado puro em `stdout`, zero dependências externas) integrado à extensão VS Code `1.1.0`.
+  - Todos os erros léxicos, sintáticos, de loader e semânticos emitem código `E0xx` e dicas acionáveis (`hint:`), com suporte a `trix check --json <arquivo.txr>` (JSON estruturado puro em `stdout`, zero dependências externas) integrado à extensão VS Code.
 - **Módulo puro e síncrono `convert:` (`toText`, `toNum`, `toBool`):**
   - Conversões explícitas seguras em blocos, `fn` puras e fórmulas `let`, com validação estrita em runtime (strings vazias ou inválidas lançam `Error` capturável via `try`/`catch`).
 - **CLI oficial completa (`build`, `run`, `check`, `check --json`, `fmt`, `--version`, `--help`):**
@@ -24,13 +28,13 @@
 - **CI automatizado (`.github/workflows/ci.yml`):**
   - GitHub Actions com Rust stable + Node.js 22 rodando `RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e regressão de todos os exemplos no Node.js.
 - **Biblioteca Padrão (Stdlib) completa e tipada:**
-  - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `math:`, `text:`, `json:` (sem `any`, com validação recursiva de schema em `json:parse`) e `convert:`.
+  - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `map:`, `math:`, `text:`, `json:` (sem `any`, com validação recursiva de schema em `json:parse` incluindo `map<text, V>`) e `convert:`.
   - **Impuros** (proibidos em `fn` e `let`, com `AbortController` nas operações assíncronas): `console:`, `file:` (`node:fs/promises`), `time:` (`time:now()` síncrono e `time:sleep(ms)` cancelável) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo).
 - **Tratamento de erros (`try` / `catch` / `throw`):**
   - Captura segura e tipada (`err: text`) em blocos e funções puras `fn`, cobrindo `throw`, `RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse`, falhas de `file:` e erros HTTP 4xx/5xx, com proteção cooperativa de `AbortController`.
 - **Módulos multi-arquivo (`import`) e diagnósticos `SourceMap`:**
   - Imports transitivos e em diamante deduplicados por caminho canônico, detecção de ciclos, bundle único `.mjs` e diagnósticos precisos `{arquivo}:{linha}:{coluna}` + `^~~~`.
-- **Registros tipados (`struct`), listas 1D (`list<T>`), reatividade nativa e funções puras (`fn`):**
+- **Registros tipados (`struct`), listas recursivas (`list<T>`), mapas (`map<K, V>`), reatividade nativa e funções puras (`fn`):**
   - Construtores nomeados e padrão, acesso/escrita encadeada de campos (`.`), `attribute:` imediato, `let (expressao = destino)` lazy/reativo com detecção de ciclos, blocos `nome( ... )` com `load:`/`kill:` (`AbortController`) e funções puras `fn`/`return` com recursão e retorno garantido.
 
 ## Requisitos e Build
@@ -69,6 +73,7 @@ cargo run -- fmt --check examples/calc.txr
 printf "main(\nconsole:printLine('ok')\n)\n" | cargo run -- fmt --stdin
 
 # Compilar e executar imediatamente (usa node, com fallback para bun)
+cargo run -- run examples/v12_demo.txr
 cargo run -- run examples/v11_demo.txr
 cargo run -- run examples/v09_demo.txr
 cargo run -- run examples/v08_demo.txr
@@ -126,12 +131,13 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.1.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.2.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/v12_demo.txr](./examples/v12_demo.txr) — mapas tipados `map<K, V>`, módulo `map:`, matriz `list<list<num>>`, roundtrip `json:` com `map<text, Expense>`, `fn` pura, `let` reativo e `RangeError` via `try`/`catch`
   - [examples/v11_demo.txr](./examples/v11_demo.txr) — módulo puro `convert:` (`toText`, `toNum`, `toBool`), uso em `fn` pura, fórmula `let` e captura de erros de conversão via `try`/`catch`
   - [examples/task_manager/main.txr](./examples/task_manager/main.txr) — Gerenciador de Tarefas CLI multi-arquivo (`struct`, `list<Task>`, `fn` puras, `file:` + `json:`, `try`/`catch`, `let` reativo e menu interativo)
   - [examples/v09_demo.txr](./examples/v09_demo.txr) — módulos `time:` e `http:` (`time:now`, `time:sleep`, `http:get`, `http:post`, `http:postJson` + `json:parse` em `struct` e captura de HTTP 404/500 via `try`/`catch`)
