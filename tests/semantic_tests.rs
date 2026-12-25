@@ -1269,3 +1269,210 @@ main(
     let errs = analyze_src(let_cycle_struct).unwrap_err();
     assert!(errs.iter().any(|e| e.message.contains("Ciclo")));
 }
+
+#[test]
+fn accepts_valid_v06_stdlib_and_mutable_list_paths() {
+    let src = r#"
+struct Profile(
+  list<text>: tags
+)
+
+struct User(
+  text: name
+  num: score
+  Profile: profile
+)
+
+fn normalize(text: raw) -> text (
+  return text:upper(text:trim(raw))
+)
+
+fn hypotSq(num: x, num: y) -> num (
+  return math:pow(math:abs(x), 2) + math:pow(math:abs(y), 2)
+)
+
+fn parseCount(text: raw) -> num (
+  return json:parse(raw)
+)
+
+fn firstTagLen(User: u) -> num (
+  return text:len(text:join(u.profile.tags, ','))
+)
+
+vars(
+  User: user, parsedUser
+  num: a, b, dist, nVal, parsedNum, textLen, rounded, fnCount, tagLen
+  text: s, up, low, rep, joined, rawScalar, rawList, rawUser, fileData, poppedTag
+  bool: hasSub, existsFlag
+  list<text>: parts
+  list<num>: nums
+)
+
+main(
+  let (math:sqrt(math:pow(a, 2) + math:pow(b, 2)) = dist)
+  let (text:len(s) = textLen)
+  let (json:parse(rawScalar) = nVal)
+
+  attribute:a = math:min(math:max(3, 4), math:ceil(2.1))
+  attribute:b = math:floor(4.9)
+  attribute:rounded = math:round(3.6)
+
+  attribute:s = normalize('  hello,trix  ')
+  attribute:up = text:upper(s)
+  attribute:low = text:lower(s)
+  attribute:hasSub = text:contains(s, 'TRIX')
+  attribute:rep = text:replace(s, 'HELLO', 'HI')
+  attribute:parts = text:split(rep, ',')
+  attribute:joined = text:join(parts, '-')
+
+  attribute:user = User(name = 'Ana', score = hypotSq(3, 4), profile = Profile(tags = ['core']))
+  list:push(user.profile.tags, 'v06')
+  attribute:poppedTag = list:pop(user.profile.tags)
+  list:push(user.profile.tags, poppedTag)
+  list:clear(user.profile.tags)
+  list:push(user.profile.tags, 'final')
+
+  attribute:rawScalar = json:stringify(42)
+  attribute:rawList = json:stringify([1, 2, 3])
+  attribute:rawUser = json:stringify(user)
+
+  attribute:parsedNum = json:parse(rawScalar)
+  attribute:nums = json:parse(rawList)
+  attribute:parsedUser = json:parse(rawUser)
+  attribute:fnCount = parseCount(rawScalar)
+  attribute:tagLen = firstTagLen(json:parse(rawUser))
+
+  file:write('/tmp/trix_sem_test.json', rawUser)
+  file:append('/tmp/trix_sem_test.json', '\n')
+  attribute:existsFlag = file:exists('/tmp/trix_sem_test.json')
+  attribute:fileData = file:read('/tmp/trix_sem_test.json')
+)
+
+load:main()
+"#;
+    let ctx = analyze_src(src).expect("stdlib v0.6 e caminhos mutáveis list: devem ser válidos");
+    assert!(ctx.let_deps["dist"].contains("a"));
+    assert!(ctx.let_deps["dist"].contains("b"));
+    assert!(ctx.let_deps["textLen"].contains("s"));
+    assert!(ctx.let_deps["nVal"].contains("rawScalar"));
+    assert_eq!(ctx.json_parse_types.len(), 6);
+}
+
+#[test]
+fn rejects_json_parse_without_expected_type() {
+    // Em console:printLine sem contexto tipado
+    assert!(analyze_src("main(\n  console:printLine(json:parse('123'))\n)").is_err());
+
+    // Em json:stringify sem contexto tipado
+    assert!(analyze_src(
+        "vars(\n  text: out\n)\nmain(\n  attribute:out = json:stringify(json:parse('123'))\n)"
+    )
+    .is_err());
+
+    // Em statement solto
+    assert!(analyze_src("main(\n  json:parse('123')\n)").is_err());
+}
+
+#[test]
+fn rejects_impure_file_and_console_in_fn_and_let() {
+    // file:* dentro de fn
+    let file_read_fn = "fn bad() -> text (\n  return file:read('/tmp/a')\n)";
+    assert!(analyze_src(file_read_fn).is_err());
+
+    let file_write_fn = "fn bad() -> num (\n  file:write('/tmp/a', 'x')\n  return 0\n)";
+    assert!(analyze_src(file_write_fn).is_err());
+
+    let file_exists_fn = "fn bad() -> bool (\n  return file:exists('/tmp/a')\n)";
+    assert!(analyze_src(file_exists_fn).is_err());
+
+    // file:* dentro de let
+    let file_in_let = "vars(\n  text: out\n)\nmain(\n  let (file:read('/tmp/a') = out)\n)";
+    assert!(analyze_src(file_in_let).is_err());
+
+    let file_exists_let = "vars(\n  bool: ok\n)\nmain(\n  let (file:exists('/tmp/a') = ok)\n)";
+    assert!(analyze_src(file_exists_let).is_err());
+
+    // console:* dentro de fn (extra check) e dentro de let
+    let console_in_fn = "fn bad() -> text (\n  return console:read('? ')\n)";
+    assert!(analyze_src(console_in_fn).is_err());
+
+    let console_in_let = "vars(\n  text: out\n)\nmain(\n  let (console:read('? ') = out)\n)";
+    assert!(analyze_src(console_in_let).is_err());
+
+    let console_num_let = "vars(\n  num: n\n)\nmain(\n  let (console:readNum('? ') = n)\n)";
+    assert!(analyze_src(console_num_let).is_err());
+}
+
+#[test]
+fn rejects_file_void_in_expr_and_invalid_stdlib_types_or_arity() {
+    // file:write e file:append em posição de expressão
+    assert!(analyze_src(
+        "vars(\n  text: t\n)\nmain(\n  attribute:t = file:write('/tmp/a', 'x')\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: t\n)\nmain(\n  attribute:t = file:append('/tmp/a', 'x')\n)"
+    )
+    .is_err());
+
+    // math: tipos e aridade errados
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = math:abs('1')\n)").is_err());
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = math:pow(2)\n)").is_err());
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = math:min(1, '2')\n)").is_err());
+
+    // text: tipos e aridade errados
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = text:len(123)\n)").is_err());
+    assert!(analyze_src("vars(\n  text: t\n)\nmain(\n  attribute:t = text:replace('a', 'b')\n)").is_err());
+    assert!(analyze_src("vars(\n  text: t\n)\nmain(\n  attribute:t = text:join([1, 2], ',')\n)").is_err());
+
+    // json: tipos e aridade errados
+    assert!(analyze_src("vars(\n  text: t\n)\nmain(\n  attribute:t = json:stringify(1, 2)\n)").is_err());
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = json:parse(123)\n)").is_err());
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = json:parse('1', '2')\n)").is_err());
+
+    // file: tipos e aridade errados
+    assert!(analyze_src("vars(\n  text: t\n)\nmain(\n  attribute:t = file:read(123)\n)").is_err());
+    assert!(analyze_src("main(\n  file:write('/tmp/a', 123)\n)").is_err());
+    assert!(analyze_src("vars(\n  bool: b\n)\nmain(\n  attribute:b = file:exists()\n)").is_err());
+}
+
+#[test]
+fn rejects_list_mutation_on_readonly_param_and_global_struct_paths() {
+    // list:push(param.tags, 'x') em parâmetro de fn
+    let push_fn_param_path = r#"
+struct User(
+  list<text>: tags
+)
+fn badPush(User: param) -> num (
+  list:push(param.tags, 'x')
+  return 0
+)
+"#;
+    assert!(analyze_src(push_fn_param_path).is_err());
+
+    // list:push(param.tags, 'x') em parâmetro de bloco
+    let push_block_param_path = r#"
+struct User(
+  list<text>: tags
+)
+worker(User: param)(
+  list:push(param.tags, 'x')
+)
+"#;
+    assert!(analyze_src(push_block_param_path).is_err());
+
+    // list:push(global.tags, 'x') dentro de fn
+    let push_global_path_in_fn = r#"
+struct User(
+  list<text>: tags
+)
+vars(
+  User: global
+)
+fn badGlobalPush() -> num (
+  list:push(global.tags, 'x')
+  return 0
+)
+"#;
+    assert!(analyze_src(push_global_path_in_fn).is_err());
+}

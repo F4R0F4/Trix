@@ -296,3 +296,54 @@ load:main()
     assert!(js.contains("state.u.age = 18;"));
     assert!(js.contains("_list.get(state.users, 0).age = 18;"));
 }
+
+#[test]
+fn generates_v06_stdlib_sync_and_async_file_calls() {
+    let src = r#"
+struct Config(
+  text: name
+  num: version
+  list<text>: tags
+)
+
+vars(
+  Config: cfg, loaded
+  text: raw, up, content
+  num: p
+  bool: ok
+)
+
+main(
+  attribute:p = math:pow(2, 3)
+  attribute:up = text:upper('trix')
+  attribute:cfg = Config(name = up, version = p, tags = ['core'])
+  list:push(cfg.tags, 'v06')
+  attribute:raw = json:stringify(cfg)
+  file:write('/tmp/trix_cg.json', raw)
+  attribute:ok = file:exists('/tmp/trix_cg.json')
+  attribute:content = file:read('/tmp/trix_cg.json')
+  attribute:loaded = json:parse(content)
+)
+
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("const _math = {"));
+    assert!(js.contains("const _text = {"));
+    assert!(js.contains("const _json = {"));
+    assert!(js.contains("const _file = {"));
+    assert!(js.contains("state.p = _math.pow(2, 3);"));
+    assert!(js.contains("state.up = _text.upper(\"trix\");"));
+    assert!(js.contains("_list.push(state.cfg.tags, \"v06\");"));
+    assert!(js.contains("state.raw = _json.stringify(state.cfg);"));
+    assert!(js.contains(
+        "state.loaded = _json.parse(state.content, { kind: \"struct\", name: \"Config\", fields: { name: { kind: \"text\" }, version: { kind: \"num\" }, tags: { kind: \"list\", item: { kind: \"text\" } } } });"
+    ));
+    assert!(!js.contains("await _math."));
+    assert!(!js.contains("await _text."));
+    assert!(!js.contains("await _json."));
+    assert!(js.contains("await _file.write(\"/tmp/trix_cg.json\", state.raw, _ctrl.signal);"));
+    assert!(js.contains("state.ok = (await _file.exists(\"/tmp/trix_cg.json\", _ctrl.signal));"));
+    assert!(js.contains("state.content = (await _file.read(\"/tmp/trix_cg.json\", _ctrl.signal));"));
+    assert!(js.contains("if (_ctrl.signal.aborted) return;"));
+}

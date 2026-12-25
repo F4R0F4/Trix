@@ -14,8 +14,9 @@ pub fn check_program(
     program: &Program,
     symbols: &SymbolTable,
     let_targets: &HashSet<String>,
-) -> Result<(), Vec<SemanticError>> {
+) -> Result<HashMap<(usize, usize), VarType>, Vec<SemanticError>> {
     let mut errors = Vec::new();
+    let mut json_parse_types: HashMap<(usize, usize), VarType> = HashMap::new();
 
     for item in &program.items {
         match item {
@@ -64,6 +65,7 @@ pub fn check_program(
                         false,
                         Some(&f.return_type),
                         &mut locals,
+                        &mut json_parse_types,
                         &mut errors,
                     );
                 }
@@ -121,6 +123,7 @@ pub fn check_program(
                         false,
                         None,
                         &mut locals,
+                        &mut json_parse_types,
                         &mut errors,
                     );
                 }
@@ -136,6 +139,7 @@ pub fn check_program(
                     false,
                     None,
                     &mut locals,
+                    &mut json_parse_types,
                     &mut errors,
                 )
             }
@@ -143,7 +147,7 @@ pub fn check_program(
     }
 
     if errors.is_empty() {
-        Ok(())
+        Ok(json_parse_types)
     } else {
         Err(errors)
     }
@@ -159,6 +163,7 @@ fn check_stmt(
     in_nested_scope: bool,
     fn_ctx: Option<&VarType>,
     locals: &mut HashMap<String, LocalVarInfo>,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
 ) {
     match stmt {
@@ -233,6 +238,8 @@ fn check_stmt(
                     let_targets,
                     locals,
                     fn_ctx,
+                    false,
+                    json_parse_types,
                     errors,
                 ) {
                     if val_ty != info.var_type {
@@ -291,6 +298,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                false,
+                json_parse_types,
                 errors,
             ) {
                 if val_ty != var.var_type {
@@ -311,9 +320,17 @@ fn check_stmt(
             value,
             span,
         } => {
-            if let Some(idx_ty) =
-                infer_expr(index, None, symbols, let_targets, locals, fn_ctx, errors)
-            {
+            if let Some(idx_ty) = infer_expr(
+                index,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                false,
+                json_parse_types,
+                errors,
+            ) {
                 if idx_ty != VarType::Num {
                     errors.push(SemanticError {
                         message: format!(
@@ -356,6 +373,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                false,
+                json_parse_types,
                 errors,
             ) {
                 if val_ty != *elem_ty {
@@ -419,9 +438,17 @@ fn check_stmt(
                         current_ty = field_ty.clone();
                     }
                     AccessStep::Index(idx_expr) => {
-                        if let Some(idx_ty) =
-                            infer_expr(idx_expr, None, symbols, let_targets, locals, fn_ctx, errors)
-                        {
+                        if let Some(idx_ty) = infer_expr(
+                            idx_expr,
+                            None,
+                            symbols,
+                            let_targets,
+                            locals,
+                            fn_ctx,
+                            false,
+                            json_parse_types,
+                            errors,
+                        ) {
                             if idx_ty != VarType::Num {
                                 errors.push(SemanticError {
                                     message: format!(
@@ -454,6 +481,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                false,
+                json_parse_types,
                 errors,
             ) {
                 if val_ty != current_ty {
@@ -508,6 +537,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                true,
+                json_parse_types,
                 errors,
             ) {
                 if expr_ty != var.var_type {
@@ -559,6 +590,8 @@ fn check_stmt(
                     let_targets,
                     locals,
                     fn_ctx,
+                    false,
+                    json_parse_types,
                     errors,
                 ) {
                     if let Some(expected_ty) = param_types.get(i) {
@@ -611,6 +644,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                false,
+                json_parse_types,
                 errors,
                 false,
             );
@@ -627,6 +662,7 @@ fn check_stmt(
                     in_nested_scope,
                     fn_ctx,
                     locals,
+                    json_parse_types,
                     errors,
                 );
             }
@@ -638,7 +674,15 @@ fn check_stmt(
             else_body,
             ..
         } => {
-            check_condition(condition, symbols, let_targets, locals, fn_ctx, errors);
+            check_condition(
+                condition,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                json_parse_types,
+                errors,
+            );
             for s in then_body {
                 check_stmt(
                     s,
@@ -649,6 +693,7 @@ fn check_stmt(
                     true,
                     fn_ctx,
                     locals,
+                    json_parse_types,
                     errors,
                 );
             }
@@ -663,6 +708,7 @@ fn check_stmt(
                         true,
                         fn_ctx,
                         locals,
+                        json_parse_types,
                         errors,
                     );
                 }
@@ -672,7 +718,15 @@ fn check_stmt(
         Stmt::While {
             condition, body, ..
         } => {
-            check_condition(condition, symbols, let_targets, locals, fn_ctx, errors);
+            check_condition(
+                condition,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                json_parse_types,
+                errors,
+            );
             for s in body {
                 check_stmt(
                     s,
@@ -683,6 +737,7 @@ fn check_stmt(
                     true,
                     fn_ctx,
                     locals,
+                    json_parse_types,
                     errors,
                 );
             }
@@ -696,9 +751,17 @@ fn check_stmt(
         } => {
             let elem_type = match source {
                 ForSource::Range { start, end } => {
-                    if let Some(st) =
-                        infer_expr(start, None, symbols, let_targets, locals, fn_ctx, errors)
-                    {
+                    if let Some(st) = infer_expr(
+                        start,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        false,
+                        json_parse_types,
+                        errors,
+                    ) {
                         if st != VarType::Num {
                             errors.push(SemanticError {
                                 message: format!(
@@ -709,9 +772,17 @@ fn check_stmt(
                             });
                         }
                     }
-                    if let Some(et) =
-                        infer_expr(end, None, symbols, let_targets, locals, fn_ctx, errors)
-                    {
+                    if let Some(et) = infer_expr(
+                        end,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        false,
+                        json_parse_types,
+                        errors,
+                    ) {
                         if et != VarType::Num {
                             errors.push(SemanticError {
                                 message: format!(
@@ -725,7 +796,17 @@ fn check_stmt(
                     Some(VarType::Num)
                 }
                 ForSource::Iterable(expr) => {
-                    match infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors) {
+                    match infer_expr(
+                        expr,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        false,
+                        json_parse_types,
+                        errors,
+                    ) {
                         Some(VarType::List(inner)) => Some(*inner),
                         Some(other) => {
                             errors.push(SemanticError {
@@ -790,6 +871,7 @@ fn check_stmt(
                     true,
                     fn_ctx,
                     locals,
+                    json_parse_types,
                     errors,
                 );
             }
@@ -833,6 +915,8 @@ fn check_stmt(
                 let_targets,
                 locals,
                 fn_ctx,
+                false,
+                json_parse_types,
                 errors,
             ) {
                 if val_ty != *expected {
@@ -1035,13 +1119,22 @@ fn check_condition(
     let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
 ) {
     match cond {
         Condition::Expr(expr) => {
-            if let Some(ty) =
-                infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors)
-            {
+            if let Some(ty) = infer_expr(
+                expr,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                false,
+                json_parse_types,
+                errors,
+            ) {
                 if ty != VarType::Bool {
                     errors.push(SemanticError {
                         message: format!("Condição do 'if'/'while' deve ser Bool, recebido {:?}", ty),
@@ -1061,7 +1154,17 @@ fn check_condition(
             let pure_fn = fn_ctx.is_some();
             let left_ty = resolve_var_type(left, symbols, locals, pure_fn);
             let right_ty = resolve_var_type(right, symbols, locals, pure_fn);
-            let val_ty = infer_expr(value, None, symbols, let_targets, locals, fn_ctx, errors);
+            let val_ty = infer_expr(
+                value,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                false,
+                json_parse_types,
+                errors,
+            );
 
             if left_ty.is_none() {
                 let message = if pure_fn && symbols.vars.contains_key(left) {
@@ -1118,6 +1221,8 @@ fn infer_expr(
     let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
 ) -> Option<VarType> {
     match &expr.kind {
@@ -1171,6 +1276,8 @@ fn infer_expr(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 );
                 let Some(ty) = elem_ty else {
@@ -1209,11 +1316,28 @@ fn infer_expr(
             }
         }
         ExprKind::Index { target, index } => {
-            let target_ty =
-                infer_expr(target, None, symbols, let_targets, locals, fn_ctx, errors);
-            if let Some(idx_ty) =
-                infer_expr(index, None, symbols, let_targets, locals, fn_ctx, errors)
-            {
+            let target_ty = infer_expr(
+                target,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            if let Some(idx_ty) = infer_expr(
+                index,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            ) {
                 if idx_ty != VarType::Num {
                     errors.push(SemanticError {
                         message: format!(
@@ -1240,7 +1364,17 @@ fn infer_expr(
             op: UnaryOp::Neg,
             expr: inner,
         } => {
-            let ty = infer_expr(inner, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            let ty = infer_expr(
+                inner,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            )?;
             if ty != VarType::Num {
                 errors.push(SemanticError {
                     message: format!("Operador unário '-' exige Num, recebido {:?}", ty),
@@ -1254,7 +1388,17 @@ fn infer_expr(
             op: UnaryOp::Not,
             expr: inner,
         } => {
-            let ty = infer_expr(inner, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            let ty = infer_expr(
+                inner,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            )?;
             if ty != VarType::Bool {
                 errors.push(SemanticError {
                     message: format!("Operador unário 'not' exige Bool, recebido {:?}", ty),
@@ -1265,8 +1409,28 @@ fn infer_expr(
             Some(VarType::Bool)
         }
         ExprKind::Binary { left, op, right } => {
-            let lt = infer_expr(left, None, symbols, let_targets, locals, fn_ctx, errors)?;
-            let rt = infer_expr(right, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            let lt = infer_expr(
+                left,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            )?;
+            let rt = infer_expr(
+                right,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            )?;
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
                     if lt == VarType::Num && rt == VarType::Num {
@@ -1340,6 +1504,8 @@ fn infer_expr(
             let_targets,
             locals,
             fn_ctx,
+            in_let,
+            json_parse_types,
             errors,
             true,
         ),
@@ -1386,6 +1552,8 @@ fn infer_expr(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     if let Some(expected_ty) = sig.params.get(i) {
@@ -1445,6 +1613,8 @@ fn infer_expr(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     if val_ty != *expected_ty {
@@ -1474,8 +1644,17 @@ fn infer_expr(
             Some(VarType::Struct(name.clone()))
         }
         ExprKind::FieldAccess { target, field } => {
-            let target_ty =
-                infer_expr(target, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            let target_ty = infer_expr(
+                target,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            )?;
             match target_ty {
                 VarType::Struct(struct_name) => {
                     let info = symbols.structs.get(&struct_name)?;
@@ -1519,22 +1698,87 @@ fn check_call(
     let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
     expect_value: bool,
 ) -> Option<VarType> {
-    if module == "list" {
-        return check_list_call(
-            action,
-            args,
-            span,
-            expected,
-            symbols,
-            let_targets,
-            locals,
-            fn_ctx,
-            errors,
-            expect_value,
-        );
+    match module {
+        "list" => {
+            return check_list_call(
+                action,
+                args,
+                span,
+                expected,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+                expect_value,
+            );
+        }
+        "math" => {
+            return check_math_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
+        "text" => {
+            return check_text_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
+        "json" => {
+            return check_json_call(
+                action,
+                args,
+                span,
+                expected,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
+        "file" => {
+            return check_file_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+                expect_value,
+            );
+        }
+        _ => {}
     }
 
     if fn_ctx.is_some() {
@@ -1545,15 +1789,43 @@ fn check_call(
         return None;
     }
 
+    if in_let {
+        errors.push(SemanticError {
+            message: format!("Fórmula 'let' não pode chamar '{}:{}'", module, action),
+            span,
+        });
+        return None;
+    }
+
     // Valida argumentos internos
     for arg in args {
         match arg {
             CallArg::Expr(e) => {
-                infer_expr(e, None, symbols, let_targets, locals, fn_ctx, errors);
+                infer_expr(
+                    e,
+                    None,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
             }
             CallArg::Interpolated(parts) => {
                 for p in parts {
-                    infer_expr(p, None, symbols, let_targets, locals, fn_ctx, errors);
+                    infer_expr(
+                        p,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
                 }
             }
         }
@@ -1594,8 +1866,9 @@ fn check_call(
     }
 }
 
-fn expect_list_expr_arg<'a>(
+fn expect_module_expr_arg<'a>(
     arg: &'a CallArg,
+    module: &str,
     action: &str,
     span: Span,
     errors: &mut Vec<SemanticError>,
@@ -1604,10 +1877,663 @@ fn expect_list_expr_arg<'a>(
         CallArg::Expr(e) => Some(e),
         CallArg::Interpolated(_) => {
             errors.push(SemanticError {
-                message: format!("Ação 'list:{}' não aceita string interpolada", action),
+                message: format!(
+                    "Ação '{}:{}' não aceita string interpolada",
+                    module, action
+                ),
                 span,
             });
             None
+        }
+    }
+}
+
+fn expect_list_expr_arg<'a>(
+    arg: &'a CallArg,
+    action: &str,
+    span: Span,
+    errors: &mut Vec<SemanticError>,
+) -> Option<&'a Expr> {
+    expect_module_expr_arg(arg, "list", action, span, errors)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_typed_arg(
+    arg: &CallArg,
+    module: &str,
+    action: &str,
+    arg_label: &str,
+    expected_ty: &VarType,
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) {
+    let Some(expr) = expect_module_expr_arg(arg, module, action, span, errors) else {
+        return;
+    };
+    if let Some(ty) = infer_expr(
+        expr,
+        Some(expected_ty),
+        symbols,
+        let_targets,
+        locals,
+        fn_ctx,
+        in_let,
+        json_parse_types,
+        errors,
+    ) {
+        if ty != *expected_ty {
+            errors.push(SemanticError {
+                message: format!(
+                    "Tipo incompatível em {} de '{}:{}': esperado {:?}, recebido {:?}",
+                    arg_label, module, action, expected_ty, ty
+                ),
+                span: expr.span,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_math_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    match action {
+        "abs" | "floor" | "ceil" | "round" | "sqrt" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'math:{}' espera 1 argumento, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "math",
+                action,
+                "argumento 1",
+                &VarType::Num,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Num)
+        }
+        "min" | "max" | "pow" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'math:{}' espera 2 argumentos, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "math",
+                action,
+                "argumento 1",
+                &VarType::Num,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "math",
+                action,
+                "argumento 2",
+                &VarType::Num,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Num)
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'math:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_text_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    match action {
+        "len" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!("'text:len' espera 1 argumento, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "text",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Num)
+        }
+        "upper" | "lower" | "trim" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'text:{}' espera 1 argumento, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "text",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        "contains" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'text:contains' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "text",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "text",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Bool)
+        }
+        "replace" => {
+            if args.len() != 3 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'text:replace' espera 3 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            for (idx, label) in [
+                (0usize, "argumento 1"),
+                (1usize, "argumento 2"),
+                (2usize, "argumento 3"),
+            ] {
+                check_typed_arg(
+                    &args[idx],
+                    "text",
+                    action,
+                    label,
+                    &VarType::Text,
+                    span,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            }
+            Some(VarType::Text)
+        }
+        "split" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'text:split' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "text",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "text",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::List(Box::new(VarType::Text)))
+        }
+        "join" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'text:join' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            let list_text_ty = VarType::List(Box::new(VarType::Text));
+            check_typed_arg(
+                &args[0],
+                "text",
+                action,
+                "argumento 1",
+                &list_text_ty,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "text",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'text:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_json_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    expected: Option<&VarType>,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    match action {
+        "stringify" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'json:stringify' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            if let Some(expr) = expect_module_expr_arg(&args[0], "json", action, span, errors) {
+                infer_expr(
+                    expr,
+                    None,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            }
+            Some(VarType::Text)
+        }
+        "parse" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'json:parse' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "json",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            let Some(ty) = expected else {
+                errors.push(SemanticError {
+                    message: "json:parse(...) requer tipo esperado no contexto".to_string(),
+                    span,
+                });
+                return None;
+            };
+            json_parse_types.insert((span.start, span.end), ty.clone());
+            Some(ty.clone())
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'json:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_file_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    if fn_ctx.is_some() {
+        errors.push(SemanticError {
+            message: format!("Função pura 'fn' não pode chamar 'file:{}'", action),
+            span,
+        });
+        return None;
+    }
+    if in_let {
+        errors.push(SemanticError {
+            message: format!("Fórmula 'let' não pode chamar 'file:{}'", action),
+            span,
+        });
+        return None;
+    }
+
+    match action {
+        "read" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!("'file:read' espera 1 argumento, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "file",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        "exists" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'file:exists' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "file",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Bool)
+        }
+        "write" | "append" => {
+            if expect_value {
+                errors.push(SemanticError {
+                    message: format!(
+                        "Ação 'file:{}' não retorna valor e não pode ser usada em expressão",
+                        action
+                    ),
+                    span,
+                });
+            }
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'file:{}' espera 2 argumentos, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "file",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "file",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'file:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+enum MutablePathStep<'a> {
+    Field(&'a str, Span),
+    Index(&'a Expr, Span),
+}
+
+fn extract_mutable_path(expr: &Expr) -> Option<(&str, Vec<MutablePathStep<'_>>)> {
+    let mut steps = Vec::new();
+    let mut current = expr;
+    loop {
+        match &current.kind {
+            ExprKind::Ident(name) => {
+                steps.reverse();
+                return Some((name.as_str(), steps));
+            }
+            ExprKind::FieldAccess { target, field } => {
+                steps.push(MutablePathStep::Field(field.as_str(), current.span));
+                current = target;
+            }
+            ExprKind::Index { target, index } => {
+                steps.push(MutablePathStep::Index(index, current.span));
+                current = target;
+            }
+            _ => return None,
         }
     }
 }
@@ -1621,21 +2547,34 @@ fn check_mutable_list_arg(
     let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
 ) -> Option<VarType> {
-    let expr = expect_list_expr_arg(arg, action, span, errors)?;
-    let ExprKind::Ident(name) = &expr.kind else {
+    if in_let {
         errors.push(SemanticError {
             message: format!(
-                "Ação 'list:{}' exige um identificador de lista mutável como primeiro argumento",
+                "Fórmula 'let' não pode chamar operação mutadora 'list:{}'",
+                action
+            ),
+            span,
+        });
+        return None;
+    }
+
+    let expr = expect_list_expr_arg(arg, action, span, errors)?;
+    let Some((root_name, steps)) = extract_mutable_path(expr) else {
+        errors.push(SemanticError {
+            message: format!(
+                "Ação 'list:{}' exige um caminho de lista mutável como primeiro argumento",
                 action
             ),
             span: expr.span,
         });
         return None;
     };
-    let target_ty = check_mutable_target(
-        name,
+    let mut current_ty = check_mutable_target(
+        root_name,
         expr.span,
         &format!("list:{}", action),
         symbols,
@@ -1644,7 +2583,71 @@ fn check_mutable_list_arg(
         fn_ctx,
         errors,
     )?;
-    match target_ty {
+
+    for step in steps {
+        match step {
+            MutablePathStep::Field(field, step_span) => {
+                let VarType::Struct(struct_name) = current_ty else {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Acesso a campo '.{}' em 'list:{}' exige uma struct, recebido {:?}",
+                            field, action, current_ty
+                        ),
+                        span: step_span,
+                    });
+                    return None;
+                };
+                let info = symbols.structs.get(&struct_name)?;
+                let Some(field_ty) = info.field_map.get(field) else {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Struct '{}' não possui o campo '{}'",
+                            struct_name, field
+                        ),
+                        span: step_span,
+                    });
+                    return None;
+                };
+                current_ty = field_ty.clone();
+            }
+            MutablePathStep::Index(idx_expr, step_span) => {
+                if let Some(idx_ty) = infer_expr(
+                    idx_expr,
+                    None,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                ) {
+                    if idx_ty != VarType::Num {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Índice de lista em 'list:{}' deve ser Num, recebido {:?}",
+                                action, idx_ty
+                            ),
+                            span: idx_expr.span,
+                        });
+                    }
+                }
+                let VarType::List(inner) = current_ty else {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Indexação em 'list:{}' exige uma lista, recebido {:?}",
+                            action, current_ty
+                        ),
+                        span: step_span,
+                    });
+                    return None;
+                };
+                current_ty = *inner;
+            }
+        }
+    }
+
+    match current_ty {
         VarType::List(inner) => Some(*inner),
         other => {
             errors.push(SemanticError {
@@ -1669,6 +2672,8 @@ fn check_list_call(
     let_targets: &HashSet<String>,
     locals: &HashMap<String, LocalVarInfo>,
     fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
     errors: &mut Vec<SemanticError>,
     expect_value: bool,
 ) -> Option<VarType> {
@@ -1689,7 +2694,17 @@ fn check_list_call(
             let Some(expr) = expect_list_expr_arg(&args[0], action, span, errors) else {
                 return None;
             };
-            if let Some(ty) = infer_expr(expr, None, symbols, let_targets, locals, fn_ctx, errors) {
+            if let Some(ty) = infer_expr(
+                expr,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            ) {
                 if !matches!(ty, VarType::List(_)) {
                     errors.push(SemanticError {
                         message: format!(
@@ -1725,6 +2740,8 @@ fn check_list_call(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     match ty {
@@ -1750,6 +2767,8 @@ fn check_list_call(
                         let_targets,
                         locals,
                         fn_ctx,
+                        in_let,
+                        json_parse_types,
                         errors,
                     ) {
                         if ty != VarType::Num {
@@ -1785,6 +2804,8 @@ fn check_list_call(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     Some(VarType::List(inner)) => Some((VarType::List(inner), a_expr.span)),
@@ -1813,6 +2834,8 @@ fn check_list_call(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     Some(VarType::List(inner)) => Some((VarType::List(inner), b_expr.span)),
@@ -1876,6 +2899,8 @@ fn check_list_call(
                 let_targets,
                 locals,
                 fn_ctx,
+                in_let,
+                json_parse_types,
                 errors,
             );
             if let Some(val_expr) = expect_list_expr_arg(&args[1], action, span, errors) {
@@ -1886,6 +2911,8 @@ fn check_list_call(
                     let_targets,
                     locals,
                     fn_ctx,
+                    in_let,
+                    json_parse_types,
                     errors,
                 ) {
                     if let Some(expected_elem) = &elem_ty {
@@ -1929,6 +2956,8 @@ fn check_list_call(
                 let_targets,
                 locals,
                 fn_ctx,
+                in_let,
+                json_parse_types,
                 errors,
             );
             None
@@ -1952,6 +2981,8 @@ fn check_list_call(
                 let_targets,
                 locals,
                 fn_ctx,
+                in_let,
+                json_parse_types,
                 errors,
             )
         }

@@ -112,13 +112,20 @@ impl Parser {
         self.expect(&TokenKind::LParen, "Esperado '(' após nome do bloco")?;
         self.skip_newlines();
 
-        let is_param_start = matches!(
-            self.peek_kind(),
-            TokenKind::Num | TokenKind::Text | TokenKind::Char | TokenKind::Bool | TokenKind::List
-        ) || (matches!(self.peek_kind(), TokenKind::Ident(_))
-            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
+        let is_module_call = matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
             && matches!(self.peek_at(2).map(|t| &t.kind), Some(TokenKind::Ident(_)))
-            && !matches!(self.peek_at(3).map(|t| &t.kind), Some(TokenKind::LParen)));
+            && matches!(self.peek_at(3).map(|t| &t.kind), Some(TokenKind::LParen));
+
+        let is_param_start = match self.peek_kind() {
+            TokenKind::Num | TokenKind::Char | TokenKind::Bool => true,
+            TokenKind::Text | TokenKind::List => !is_module_call,
+            TokenKind::Ident(_) => {
+                matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
+                    && matches!(self.peek_at(2).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+                    && !matches!(self.peek_at(3).map(|t| &t.kind), Some(TokenKind::LParen))
+            }
+            _ => false,
+        };
 
         let params = if is_param_start {
             let params = self.parse_typed_params()?;
@@ -199,7 +206,7 @@ impl Parser {
                 let inner_tok = self.peek().clone();
                 if inner_tok.kind == TokenKind::List {
                     return Err(ParseError {
-                        message: "Listas multidimensionais ('list<list<...>>') não são suportadas na Trix v0.4".to_string(),
+                        message: "Listas multidimensionais ('list<list<...>>') não são suportadas na Trix".to_string(),
                         span: inner_tok.span,
                         line: inner_tok.line,
                         col: inner_tok.col,
@@ -424,15 +431,19 @@ impl Parser {
                 })
             }
 
-            // list:acao(...)
-            TokenKind::List if self.peek_next_is(&TokenKind::Colon) => {
-                self.advance();
-                self.expect(&TokenKind::Colon, "Esperado ':' após 'list'")?;
-                let action = self.expect_ident("Esperado ação após 'list:'")?;
+            // list:acao(...) | text:acao(...)
+            TokenKind::List | TokenKind::Text if self.peek_next_is(&TokenKind::Colon) => {
+                let module = if matches!(self.advance().kind, TokenKind::List) {
+                    "list"
+                } else {
+                    "text"
+                };
+                self.expect(&TokenKind::Colon, &format!("Esperado ':' após '{module}'"))?;
+                let action = self.expect_ident(&format!("Esperado ação após '{module}:'"))?;
                 let args = self.parse_call_args()?;
                 let end = self.previous().span.end;
                 Ok(Stmt::Call {
-                    module: "list".to_string(),
+                    module: module.to_string(),
                     action,
                     args,
                     span: Span { start, end },
@@ -643,7 +654,7 @@ impl Parser {
                         if self.peek_compare_op().is_some() {
                             let t = self.peek();
                             return Err(ParseError {
-                                message: "Comparações encadeadas não são permitidas na Trix v0.1"
+                                message: "Comparações encadeadas não são permitidas na Trix"
                                     .to_string(),
                                 span: t.span,
                                 line: t.line,
@@ -703,7 +714,11 @@ impl Parser {
     fn is_interp_part(&self) -> bool {
         matches!(
             self.peek_kind(),
-            TokenKind::StringLit(_) | TokenKind::Ident(_) | TokenKind::LParen | TokenKind::List
+            TokenKind::StringLit(_)
+                | TokenKind::Ident(_)
+                | TokenKind::LParen
+                | TokenKind::List
+                | TokenKind::Text
         )
     }
 
@@ -791,7 +806,7 @@ impl Parser {
             if self.peek_compare_op().is_some() {
                 let t = self.peek();
                 return Err(ParseError {
-                    message: "Comparações encadeadas não são permitidas na Trix v0.1".to_string(),
+                    message: "Comparações encadeadas não são permitidas na Trix".to_string(),
                     span: t.span,
                     line: t.line,
                     col: t.col,
@@ -916,15 +931,19 @@ impl Parser {
                     span: Span { start, end },
                 }
             }
-            TokenKind::List if self.peek_next_is(&TokenKind::Colon) => {
-                self.advance();
-                self.expect(&TokenKind::Colon, "Esperado ':' após 'list'")?;
-                let action = self.expect_ident("Esperado ação após 'list:'")?;
+            TokenKind::List | TokenKind::Text if self.peek_next_is(&TokenKind::Colon) => {
+                let module = if matches!(self.advance().kind, TokenKind::List) {
+                    "list"
+                } else {
+                    "text"
+                };
+                self.expect(&TokenKind::Colon, &format!("Esperado ':' após '{module}'"))?;
+                let action = self.expect_ident(&format!("Esperado ação após '{module}:'"))?;
                 let args = self.parse_call_args()?;
                 let end = self.previous().span.end;
                 Expr {
                     kind: ExprKind::Call {
-                        module: "list".to_string(),
+                        module: module.to_string(),
                         action,
                         args,
                     },

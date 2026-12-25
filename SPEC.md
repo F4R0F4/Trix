@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.5`)
+# Trix Language Specification (`v0.6`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -182,7 +182,7 @@ vars(
 - **Uso com `fn` e `let`:**
   - `fn` pode receber `list<T>` (parâmetro somente-leitura) e retornar `list<T>` ou escalar.
   - Operações puras (`list:len`, `xs[i]`, `list:slice`, `list:concat`) são permitidas dentro de `fn` e de fórmulas `let`.
-  - Operações mutadoras (`list:push`, `list:pop`, `list:clear` e `attribute:xs[i] = ...`) exigem `xs` mutável: dentro de `fn`, são permitidas **apenas** em `vars(...)` locais declaradas na própria função (nunca em parâmetros nem globais).
+  - Operações mutadoras (`list:push`, `list:pop`, `list:clear` e `attribute:xs[i] = ...`) aceitam qualquer variável mutável **ou caminho mutável de `struct`/lista** (ex.: `list:push(user.profile.tags, 'x')`). Continuam proibidas em parâmetros, variáveis de `for`, alvos de `let` e variáveis globais dentro de `fn`.
   - Fórmulas `let` rastreiam as listas referenciadas (ex.: `let (list:len(scores) = total)`, `let (sumList(scores) = total)`) no grafo de dependências para detecção de ciclos.
 
 ### 2.2 Registros Tipados (`struct`) (`v0.5`)
@@ -425,6 +425,83 @@ async function readKey(prompt = "", signal = null) {
 }
 ```
 
+### 6.1 Biblioteca Padrão (Stdlib): `math:`, `text:`, `json:` e `file:` (`v0.6`)
+
+Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`math:`**, **`text:`** e **`json:`** são **síncronos e puros** (sem `await`, permitidos em blocos, `fn` e `let`). O módulo **`file:`** é **assíncrono e impuro** (usa `node:fs/promises` com `await`, `AbortController` e é **proibido** em `fn` e `let`).
+
+#### `math:` (síncrono e puro)
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `math:abs(x)` | `num -> num` | Valor absoluto |
+| `math:floor(x)` | `num -> num` | Arredonda para baixo |
+| `math:ceil(x)` | `num -> num` | Arredonda para cima |
+| `math:round(x)` | `num -> num` | Arredonda para o inteiro mais próximo |
+| `math:sqrt(x)` | `num -> num` | Raiz quadrada |
+| `math:min(a, b)` | `(num, num) -> num` | Menor valor |
+| `math:max(a, b)` | `(num, num) -> num` | Maior valor |
+| `math:pow(base, exp)` | `(num, num) -> num` | Potência (`base ** exp`) |
+
+#### `text:` (síncrono e puro)
+> `text` permanece palavra reservada (`TokenKind::Text`), mas o parser também aceita `text:` como nome de módulo (mesmo tratamento de `list:`).
+
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `text:len(s)` | `text -> num` | Número de caracteres (`.length`) |
+| `text:upper(s)` | `text -> text` | Converte para maiúsculas |
+| `text:lower(s)` | `text -> text` | Converte para minúsculas |
+| `text:trim(s)` | `text -> text` | Remove espaços nas extremidades |
+| `text:contains(s, sub)` | `(text, text) -> bool` | Indica se `sub` ocorre em `s` |
+| `text:replace(s, from, to)` | `(text, text, text) -> text` | Substitui todas as ocorrências (`replaceAll`) |
+| `text:split(s, sep)` | `(text, text) -> list<text>` | Divide `s` usando `sep` |
+| `text:join(parts, sep)` | `(list<text>, text) -> text` | Une os elementos de `parts` com `sep` |
+
+#### `json:` (síncrono e puro — 100% tipado, sem `any`)
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `json:stringify(val)` | `T -> text` | Serializa escalar, `list<T>` ou `struct` para JSON |
+| `json:parse(raw)` | `text -> T` | Desserializa JSON com tipo esperado `T` no contexto e validação de schema em runtime |
+
+- **Tipagem estática de `json:parse(raw)`:**
+  - Exige um tipo esperado `T` no contexto (`attribute:`, `return`, `let`, argumento de `fn`/`load:`). Fora de contexto tipado, gera erro semântico em tempo de compilação (não existe tipo `any` solto).
+  - O compilador gera `_json.parse(raw, <schema>)` usando a estrutura estática de `T` (escalares, `list<T>` e campos de `struct` recursivamente). Em runtime, valida o resultado de `JSON.parse(raw)` contra `<schema>` e lança `TypeError` se não corresponder a `T` (ou `SyntaxError` se o JSON for inválido).
+
+#### `file:` (assíncrono e impuro — proibido em `fn` e `let`)
+Usa `node:fs/promises` com `await`, propagação de `_ctrl.signal` (`AbortController`) e checagem cooperativa `if (_ctrl.signal.aborted) return;` em blocos:
+
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `file:read(path)` | `text -> text` | Lê arquivo UTF-8 |
+| `file:write(path, content)` | `(text, text) -> void` | Escreve/sobrescreve arquivo UTF-8 (proibido em expressão) |
+| `file:append(path, content)` | `(text, text) -> void` | Acrescenta conteúdo ao final em UTF-8 (proibido em expressão) |
+| `file:exists(path)` | `text -> bool` | Verifica se o caminho existe (`fs.access`) |
+
+```trix
+struct Config(
+  text: name
+  num: version
+)
+
+fn normalizeName(text: raw) -> text (
+  return text:upper(text:trim(raw))
+)
+
+main(
+  vars(
+    Config: cfg, loaded
+    text: raw
+  )
+  attribute:cfg = Config(name = normalizeName('  trix  '), version = math:pow(2, 2))
+  attribute:raw = json:stringify(cfg)
+  file:write('/tmp/trix_cfg.json', raw)
+  if file:exists('/tmp/trix_cfg.json') then
+    attribute:loaded = json:parse(file:read('/tmp/trix_cfg.json'))
+    console:printLine(loaded.name ' v' loaded.version)
+  end
+)
+
+load:main()
+```
+
 ## 7. Exemplo Completo (calc.txr)
 
 ```trix
@@ -456,9 +533,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.5`)
+## 8. Convenções para o Compilador (`v0.6`)
 
-- **Palavras reservadas (27):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
+- **Palavras reservadas (27):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.5 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), tratamento de exceções customizado e módulos/importações externas.
+- **Fora de escopo na v0.6 (planejado para versões futuras):** múltiplos arquivos / `import` (`v0.7`), listas multidimensionais (`list<list<T>>`) e tratamento de exceções customizado.

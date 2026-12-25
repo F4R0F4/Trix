@@ -626,3 +626,112 @@ main(
                 && matches!(&steps[1], AccessStep::Field(f) if f == "age")
     ));
 }
+
+#[test]
+fn parses_v06_stdlib_calls_text_interp_and_mutable_list_path() {
+    let src = r#"
+struct Profile(
+  list<text>: tags
+)
+
+struct User(
+  text: name
+  Profile: profile
+)
+
+vars(
+  User: user
+  text: s, up, raw, p, content
+  list<text>: parts
+  num: power
+)
+
+main(
+  attribute:up = text:upper(s)
+  attribute:parts = text:split(s, ',')
+  console:printLine('len=' text:len(s))
+  attribute:power = math:pow(2, 3)
+  attribute:raw = json:stringify(user)
+  attribute:user = json:parse(raw)
+  attribute:content = file:read(p)
+  list:push(user.profile.tags, 'x')
+)
+"#;
+    let prog = parse(src).expect("sintaxe v0.6 stdlib e list path deve fazer parse sem erros");
+    assert_eq!(prog.items.len(), 4);
+
+    let TopLevelItem::Block(main) = &prog.items[3] else {
+        panic!("Esperado Block main");
+    };
+    assert_eq!(main.body.len(), 8);
+
+    // text:upper(s)
+    assert!(matches!(
+        &main.body[0],
+        Stmt::Attribute { target, value, .. }
+            if target == "up"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "text" && action == "upper" && args.len() == 1)
+    ));
+    // text:split(s, ',')
+    assert!(matches!(
+        &main.body[1],
+        Stmt::Attribute { target, value, .. }
+            if target == "parts"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "text" && action == "split" && args.len() == 2)
+    ));
+    // interpolação com text:len(s)
+    assert!(matches!(
+        &main.body[2],
+        Stmt::Call { module, action, args, .. }
+            if module == "console"
+                && action == "printLine"
+                && args.len() == 1
+                && matches!(
+                    &args[0],
+                    CallArg::Interpolated(parts)
+                        if parts.len() == 2
+                            && matches!(&parts[1].kind, ExprKind::Call { module: m, action: a, .. } if m == "text" && a == "len")
+                )
+    ));
+    // math:pow(2, 3)
+    assert!(matches!(
+        &main.body[3],
+        Stmt::Attribute { target, value, .. }
+            if target == "power"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "math" && action == "pow" && args.len() == 2)
+    ));
+    // json:stringify(user)
+    assert!(matches!(
+        &main.body[4],
+        Stmt::Attribute { target, value, .. }
+            if target == "raw"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "json" && action == "stringify" && args.len() == 1)
+    ));
+    // json:parse(raw)
+    assert!(matches!(
+        &main.body[5],
+        Stmt::Attribute { target, value, .. }
+            if target == "user"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "json" && action == "parse" && args.len() == 1)
+    ));
+    // file:read(p)
+    assert!(matches!(
+        &main.body[6],
+        Stmt::Attribute { target, value, .. }
+            if target == "content"
+                && matches!(&value.kind, ExprKind::Call { module, action, args } if module == "file" && action == "read" && args.len() == 1)
+    ));
+    // list:push(user.profile.tags, 'x')
+    assert!(matches!(
+        &main.body[7],
+        Stmt::Call { module, action, args, .. }
+            if module == "list"
+                && action == "push"
+                && args.len() == 2
+                && matches!(
+                    &args[0],
+                    CallArg::Expr(e)
+                        if matches!(&e.kind, ExprKind::FieldAccess { field, .. } if field == "tags")
+                )
+    ));
+}

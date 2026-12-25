@@ -1,0 +1,56 @@
+<> Demonstração da Trix v0.6.0 — Stdlib (math:, text:, json:, file:) + list: path polish
+
+struct Config(
+  text: name
+  num: version
+  list<text>: tags
+)
+
+fn normalizeName(text: input) -> text (
+  return text:upper(text:trim(input))
+)
+
+fn formatSummary(Config: c) -> text (
+  return text:join(c.tags, ', ')
+)
+
+vars(
+  Config: cfg, loaded
+  text: raw, csvTags, logLine, content
+  list<text>: parsedTags
+  num: versionNum, tagCount
+  bool: hasFile
+)
+
+main(
+  let (list:len(loaded.tags) = tagCount)
+
+  attribute:versionNum = math:round(math:sqrt(math:pow(2, 4)))
+  attribute:cfg = Config(
+    name = normalizeName('  trix stdlib  '),
+    version = versionNum,
+    tags = text:split(text:replace('math|text|json', '|', ','), ',')
+  )
+  list:push(cfg.tags, 'file')
+
+  attribute:raw = json:stringify(cfg)
+  file:write('/tmp/trix_v06_demo.json', raw)
+
+  attribute:hasFile = file:exists('/tmp/trix_v06_demo.json')
+  if hasFile == true then
+    attribute:content = file:read('/tmp/trix_v06_demo.json')
+    attribute:loaded = json:parse(content)
+    attribute:parsedTags = json:parse('["alpha","beta"]')
+    attribute:csvTags = formatSummary(loaded)
+
+    console:printLine('exists=' hasFile ', name=' (loaded.name) ', v=' (loaded.version))
+    console:printLine('tags (' tagCount '): ' csvTags)
+    console:printLine('parsedTags=' (text:join(parsedTags, ' + ')) ', len=' text:len(loaded.name))
+
+    attribute:logLine = '\n'
+    file:append('/tmp/trix_v06_demo.json', logLine)
+    console:printLine('file_contains_name=' (text:contains(file:read('/tmp/trix_v06_demo.json'), 'TRIX STDLIB')))
+  end
+)
+
+load:main()
