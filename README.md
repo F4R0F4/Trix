@@ -1,4 +1,6 @@
-<img src="assets/trix-logo.png" alt="Trix Logo" width="96" align="right" />
+<p align="center">
+  <img src="assets/trix-logo.png" alt="Trix Logo" width="120" />
+</p>
 
 # Trix (`.txr`)
 
