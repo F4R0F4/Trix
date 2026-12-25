@@ -61,6 +61,15 @@ pub fn check_program(
     symbols: &SymbolTable,
     let_targets: &HashSet<String>,
 ) -> Result<HashMap<(usize, usize), VarType>, Vec<SemanticError>> {
+    check_program_for_target(program, symbols, let_targets, crate::Target::Node)
+}
+
+pub fn check_program_for_target(
+    program: &Program,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    target: crate::Target,
+) -> Result<HashMap<(usize, usize), VarType>, Vec<SemanticError>> {
     let mut errors = Vec::new();
     let mut json_parse_types: HashMap<(usize, usize), VarType> = HashMap::new();
 
@@ -179,10 +188,214 @@ pub fn check_program(
         }
     }
 
+    if target == crate::Target::Web {
+        check_web_target_program(program, &mut errors);
+    }
+
     if errors.is_empty() {
         Ok(json_parse_types)
     } else {
         Err(errors)
+    }
+}
+
+fn check_web_target_program(program: &Program, errors: &mut Vec<SemanticError>) {
+    for item in &program.items {
+        match item {
+            TopLevelItem::VarsBlock(_)
+            | TopLevelItem::StructDef(_)
+            | TopLevelItem::Import { .. } => {}
+            TopLevelItem::FnDef(f) => {
+                for stmt in &f.body {
+                    check_web_target_stmt(stmt, errors);
+                }
+            }
+            TopLevelItem::Block(block) => {
+                for stmt in &block.body {
+                    check_web_target_stmt(stmt, errors);
+                }
+            }
+            TopLevelItem::Stmt(stmt) => check_web_target_stmt(stmt, errors),
+        }
+    }
+}
+
+fn check_web_target_call(module: &str, action: &str, span: Span, errors: &mut Vec<SemanticError>) {
+    if module == "file" {
+        errors.push(
+            SemanticError::new(
+                "E039",
+                span,
+                format!("Módulo 'file:{action}' não é suportado no alvo '--target=web'"),
+            )
+            .with_hint("O módulo 'file:' requer '--target=node'; no navegador, use 'http:' ou estado em memória."),
+        );
+    } else if module == "console"
+        && matches!(
+            action,
+            "read" | "readNum" | "readChar" | "readBool" | "readKey"
+        )
+    {
+        errors.push(
+            SemanticError::new(
+                "E039",
+                span,
+                format!("Ação 'console:{action}' não é suportada no alvo '--target=web'"),
+            )
+            .with_hint("Leitura de terminal ('console:read*') requer '--target=node'; no navegador, passe dados pelo DOM para as funções exportadas."),
+        );
+    }
+}
+
+fn check_web_target_stmt(stmt: &Stmt, errors: &mut Vec<SemanticError>) {
+    match stmt {
+        Stmt::LocalVars { .. } | Stmt::Kill { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        Stmt::Attribute { value, .. } => check_web_target_expr(value, errors),
+        Stmt::AttributeIndex { index, value, .. } => {
+            check_web_target_expr(index, errors);
+            check_web_target_expr(value, errors);
+        }
+        Stmt::AttributePath { steps, value, .. } => {
+            for step in steps {
+                if let AccessStep::Index(idx) = step {
+                    check_web_target_expr(idx, errors);
+                }
+            }
+            check_web_target_expr(value, errors);
+        }
+        Stmt::LetFormula { expr, .. } => check_web_target_expr(expr, errors),
+        Stmt::Load { args, .. } => {
+            for arg in args {
+                check_web_target_expr(arg, errors);
+            }
+        }
+        Stmt::Call {
+            module,
+            action,
+            args,
+            span,
+        } => {
+            check_web_target_call(module, action, *span, errors);
+            for arg in args {
+                check_web_target_call_arg(arg, errors);
+            }
+        }
+        Stmt::Pipe { steps, .. } => {
+            for step in steps {
+                check_web_target_stmt(step, errors);
+            }
+        }
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+            ..
+        } => {
+            check_web_target_condition(condition, errors);
+            for s in then_body {
+                check_web_target_stmt(s, errors);
+            }
+            if let Some(else_stmts) = else_body {
+                for s in else_stmts {
+                    check_web_target_stmt(s, errors);
+                }
+            }
+        }
+        Stmt::While {
+            condition, body, ..
+        } => {
+            check_web_target_condition(condition, errors);
+            for s in body {
+                check_web_target_stmt(s, errors);
+            }
+        }
+        Stmt::For { source, body, .. } => {
+            match source {
+                ForSource::Range { start, end } => {
+                    check_web_target_expr(start, errors);
+                    check_web_target_expr(end, errors);
+                }
+                ForSource::Iterable(expr) => check_web_target_expr(expr, errors),
+            }
+            for s in body {
+                check_web_target_stmt(s, errors);
+            }
+        }
+        Stmt::Return { value, .. } | Stmt::Throw { value, .. } => {
+            check_web_target_expr(value, errors);
+        }
+        Stmt::TryCatch {
+            try_body,
+            catch_body,
+            ..
+        } => {
+            for s in try_body {
+                check_web_target_stmt(s, errors);
+            }
+            for s in catch_body {
+                check_web_target_stmt(s, errors);
+            }
+        }
+    }
+}
+
+fn check_web_target_condition(cond: &Condition, errors: &mut Vec<SemanticError>) {
+    match cond {
+        Condition::Expr(e) => check_web_target_expr(e, errors),
+        Condition::Distributed { value, .. } => check_web_target_expr(value, errors),
+    }
+}
+
+fn check_web_target_call_arg(arg: &CallArg, errors: &mut Vec<SemanticError>) {
+    match arg {
+        CallArg::Expr(e) => check_web_target_expr(e, errors),
+        CallArg::Interpolated(parts) => {
+            for p in parts {
+                check_web_target_expr(p, errors);
+            }
+        }
+    }
+}
+
+fn check_web_target_expr(expr: &Expr, errors: &mut Vec<SemanticError>) {
+    match &expr.kind {
+        ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {}
+        ExprKind::Unary { expr: inner, .. } => check_web_target_expr(inner, errors),
+        ExprKind::Binary { left, right, .. } => {
+            check_web_target_expr(left, errors);
+            check_web_target_expr(right, errors);
+        }
+        ExprKind::Call {
+            module,
+            action,
+            args,
+        } => {
+            check_web_target_call(module, action, expr.span, errors);
+            for arg in args {
+                check_web_target_call_arg(arg, errors);
+            }
+        }
+        ExprKind::FnCall { args, .. } | ExprKind::ListLit(args) => {
+            for arg in args {
+                check_web_target_expr(arg, errors);
+            }
+        }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                check_web_target_expr(k, errors);
+                check_web_target_expr(v, errors);
+            }
+        }
+        ExprKind::Index { target, index } => {
+            check_web_target_expr(target, errors);
+            check_web_target_expr(index, errors);
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, val) in fields {
+                check_web_target_expr(val, errors);
+            }
+        }
+        ExprKind::FieldAccess { target, .. } => check_web_target_expr(target, errors),
     }
 }
 

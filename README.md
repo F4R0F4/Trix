@@ -6,10 +6,19 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.2.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação).
+> **Referência rápida completa (`v1.3.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI, `--target=web`, `trix dev` e guia anti-alucinação).
 
-## Destaques da v1.2.0
+## Destaques da v1.3.0
 
+- **Tree-shaking do runtime JS (`src/codegen/javascript.rs`):**
+  - Emite apenas os módulos de runtime (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) efetivamente usados pelo programa.
+- **Compilação 100% Browser (`--target=web`):**
+  - `trix build --target=web` e `trix check [--json] --target=web` geram bundles ESModule puros com **zero imports `node:*`** e exportam automaticamente `state` (com getters `let` reativos), `load.<bloco>(...)`, `kill.<bloco>()` e todas as funções puras `fn`.
+  - Uso de `file:*` ou `console:read*` em `--target=web` é rejeitado estaticamente com o diagnóstico **`E039`** + `hint:`.
+- **Servidor de desenvolvimento com Live Reload (`trix dev`):**
+  - `trix dev <arquivo.txr> [--port <porta>]` (zero dependências externas) compila continuamente em `--target=web`, serve arquivos estáticos com proteção contra path traversal (`403`), injeta live reload via SSE (`/__trix_events`) em arquivos `.html` e mantém o servidor ativo mesmo durante erros de compilação.
+- **Showcase 100% Browser (`examples/web_demo/`):**
+  - Aplicação web interativa (`app.txr` + `index.html`, sem `server.mjs`) importando `{ state, load, kill, formatSummary }` diretamente de `./dist/app.mjs`.
 - **Mapas tipados `map<K, V>`, módulo nativo `map:` e coleções recursivas (`list<list<T>>`, `list<map<K, V>>`, `map<K, list<T>>`):**
   - Nova palavra reservada `map` (32 reservadas), chaves primitivas (`num`, `text`, `char`, `bool`), literais `map(k = v)` / `map()`, indexação segura `m[k]` com `RangeError` em chave ausente, caminhos encadeados (`matrix[i][j]`, `byId[id].tags[0]`) e 8 ações síncronas em `map:` (`len`, `has`, `getOr`, `keys`, `values`, `set`, `remove`, `clear`).
   - `json:stringify` e `json:parse` suportam recursivamente `list<list<T>>` e `map<text, V>` (rejeitando `K != text` em tempo de compilação com `E031`).
@@ -57,14 +66,19 @@ RUSTFLAGS="-D warnings" cargo test
 cargo run -- --version
 cargo run -- --help
 
-# Compilar (gera dist/<nome>.mjs por padrão)
+# Compilar (gera dist/<nome>.mjs por padrão; suporta --target=node | --target=web)
 cargo run -- build examples/v07_multi/main.txr
 cargo run -- build examples/calc.txr dist/meu_calc.mjs
+cargo run -- build examples/web_demo/app.txr examples/web_demo/dist/app.mjs --target=web
 # Alias retrocompatível:
 cargo run -- examples/calc.txr
 
-# Validar sem gerar .mjs (texto ou JSON estruturado)
+# Servidor dev com --target=web e live reload (padrão: porta 3000)
+cargo run -- dev examples/web_demo/app.txr --port 3000
+
+# Validar sem gerar .mjs (texto ou JSON estruturado, opcionalmente com --target=web)
 cargo run -- check examples/v07_multi/main.txr
+cargo run -- check --json --target=web examples/web_demo/app.txr
 cargo run -- check --json examples/v11_demo.txr
 
 # Formatar código
@@ -116,6 +130,18 @@ main(
 load:main()
 ```
 
+## Showcase Web 100% Browser (`examples/web_demo/`)
+
+Aplicação web interativa sem `server.mjs` nem bundler externo: `index.html` importa `{ state, load, kill, formatSummary }` diretamente do ESModule `./dist/app.mjs` compilado com `--target=web` (exercitando `struct`, `map<K, V>`, `fn` pura, `let` reativo, `convert:toNum`/`toBool`/`toText` e `try`/`catch`/`throw`):
+
+- [`examples/web_demo/app.txr`](./examples/web_demo/app.txr) — lógica, estado reativo e validações tipadas em Trix
+- [`examples/web_demo/index.html`](./examples/web_demo/index.html) — interface dark minimalista consumindo `./dist/app.mjs`
+
+```bash
+trix check --json --target=web examples/web_demo/app.txr
+trix dev examples/web_demo/app.txr --port 3000
+```
+
 ## Showcase: Gerenciador de Tarefas CLI (`examples/task_manager/`)
 
 Aplicação real multi-arquivo escrita 100% em Trix combinando `import`, `struct Task`, `list<Task>`, funções puras com `throw`, persistência JSON (`file:` + `json:` + `try`/`catch`), fórmulas reativas `let` (`totalTasks`, `doneTasks`, `pendingTasks`) e menu interativo com `while` e `load:`/`kill:`:
@@ -131,12 +157,13 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.2.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.3.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/web_demo/](./examples/web_demo/) — Showcase Web 100% Browser (`--target=web` + `trix dev`, `struct`, `map<K, V>`, `fn`, `let`, `convert:` e `try`/`catch`/`throw` sem `server.mjs`)
   - [examples/v12_demo.txr](./examples/v12_demo.txr) — mapas tipados `map<K, V>`, módulo `map:`, matriz `list<list<num>>`, roundtrip `json:` com `map<text, Expense>`, `fn` pura, `let` reativo e `RangeError` via `try`/`catch`
   - [examples/v11_demo.txr](./examples/v11_demo.txr) — módulo puro `convert:` (`toText`, `toNum`, `toBool`), uso em `fn` pura, fórmula `let` e captura de erros de conversão via `try`/`catch`
   - [examples/task_manager/main.txr](./examples/task_manager/main.txr) — Gerenciador de Tarefas CLI multi-arquivo (`struct`, `list<Task>`, `fn` puras, `file:` + `json:`, `try`/`catch`, `let` reativo e menu interativo)

@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use trix::{codegen, diagnostics, formatter, loader, semantic};
+use trix::{codegen, dev_server, diagnostics, formatter, loader, semantic, Target};
 
 fn print_help() {
     println!(
@@ -10,20 +10,99 @@ fn print_help() {
 trix {} - Compilador e ferramentas da linguagem Trix
 
 Uso:
-  trix build <arquivo.txr> [saida.mjs]   Compila o arquivo (e imports) em um bundle .mjs
-  trix <arquivo.txr> [saida.mjs]         Alias retrocompatível para 'trix build'
+  trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]
+                                         Compila o arquivo (e imports) em um bundle .mjs
+  trix <arquivo.txr> [saida.mjs] [--target=node|--target=web]
+                                         Alias retrocompatível para 'trix build'
   trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
-  trix check <arquivo.txr>               Valida sintaxe e semântica sem gerar .mjs
-  trix check --json <arquivo.txr>        Valida e emite diagnósticos em JSON determinístico
+  trix dev <arquivo.txr> [--port <n>]    Inicia servidor dev com target=web e live reload (padrão: 3000)
+  trix check [--target=node|--target=web] <arquivo.txr>
+                                         Valida sintaxe e semântica sem gerar .mjs
+  trix check --json [--target=node|--target=web] <arquivo.txr>
+                                         Valida e emite diagnósticos em JSON determinístico
   trix fmt <arquivo.txr>                 Formata o arquivo in-place
   trix fmt --check <arquivo.txr>         Verifica formatação (exit 1 se divergir)
   trix fmt --stdin                       Lê código de stdin e escreve formatado em stdout
 
 Opções:
+  --target=node | --target=web           Alvo de compilação (padrão: node)
+  --port <porta> | --port=<porta>        Porta do dev server (padrão: 3000)
   -V, --version                          Exibe a versão da CLI
   -h, --help                             Exibe esta ajuda",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn parse_target_value(value: &str) -> Result<Target, String> {
+    match value {
+        "node" => Ok(Target::Node),
+        "web" => Ok(Target::Web),
+        other => Err(format!(
+            "Alvo inválido '{other}'. Valores permitidos: node, web."
+        )),
+    }
+}
+
+fn extract_target(args: &[String]) -> Result<(Target, Vec<String>), String> {
+    let mut target = Target::Node;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(val) = arg.strip_prefix("--target=") {
+            target = parse_target_value(val)?;
+            i += 1;
+        } else if arg == "--target" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(
+                    "Falta valor para '--target'. Valores permitidos: node, web.".to_string(),
+                );
+            };
+            target = parse_target_value(val)?;
+            i += 2;
+        } else {
+            rest.push(arg.clone());
+            i += 1;
+        }
+    }
+
+    Ok((target, rest))
+}
+
+fn extract_port(args: &[String]) -> Result<(u16, Vec<String>), String> {
+    let mut port: u16 = 3000;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(val) = arg.strip_prefix("--port=") {
+            port = parse_port_value(val)?;
+            i += 1;
+        } else if arg == "--port" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("Falta valor para '--port'. Informe uma porta entre 1 e 65535.".to_string());
+            };
+            port = parse_port_value(val)?;
+            i += 2;
+        } else {
+            rest.push(arg.clone());
+            i += 1;
+        }
+    }
+
+    Ok((port, rest))
+}
+
+fn parse_port_value(val: &str) -> Result<u16, String> {
+    let parsed: u16 = val
+        .parse()
+        .map_err(|_| format!("Porta inválida '{val}'. Informe um número entre 1 e 65535."))?;
+    if parsed == 0 {
+        return Err("Porta inválida '0'. Informe um número entre 1 e 65535.".to_string());
+    }
+    Ok(parsed)
 }
 
 fn default_output_path(input_path: &str) -> String {
@@ -34,15 +113,18 @@ fn default_output_path(input_path: &str) -> String {
     format!("dist/{stem}.mjs")
 }
 
-fn load_and_analyze(input_path: &str) -> (trix::parser::ast::Program, semantic::SemanticContext) {
+fn load_and_analyze(
+    input_path: &str,
+    target: Target,
+) -> (trix::parser::ast::Program, semantic::SemanticContext) {
     // 1. Loader (grafo de imports + lexer + parser + SourceMap)
     let (program, source_map) = loader::load_program(input_path).unwrap_or_else(|e| {
         eprintln!("{}", e.message);
         std::process::exit(1);
     });
 
-    // 2. Análise semântica (símbolos + tipos + pureza + retorno garantido + ciclos)
-    let ctx = semantic::analyze(&program).unwrap_or_else(|errs| {
+    // 2. Análise semântica (símbolos + tipos + pureza + alvo + retorno garantido + ciclos)
+    let ctx = semantic::analyze_for_target(&program, target).unwrap_or_else(|errs| {
         for e in errs {
             eprintln!(
                 "{}",
@@ -61,11 +143,11 @@ fn load_and_analyze(input_path: &str) -> (trix::parser::ast::Program, semantic::
     (program, ctx)
 }
 
-fn compile_file(input_path: &str, output_path: &str) {
-    let (program, ctx) = load_and_analyze(input_path);
+fn compile_file(input_path: &str, output_path: &str, target: Target) {
+    let (program, ctx) = load_and_analyze(input_path, target);
 
-    // 3. Geração de JavaScript
-    let js = codegen::javascript::generate(&program, &ctx);
+    // 3. Geração de JavaScript (com tree-shaking por alvo)
+    let js = codegen::javascript::generate_for_target(&program, &ctx, target);
 
     if let Some(parent) = Path::new(output_path).parent() {
         let _ = fs::create_dir_all(parent);
@@ -101,7 +183,20 @@ fn run_js(output_path: &str) -> i32 {
     status.code().unwrap_or(1)
 }
 
-fn run_check_json(input_path: &str) {
+fn emit_check_json_error(file: &str, message: String, hint: Option<&str>) -> ! {
+    let diags = [diagnostics::Diagnostic {
+        code: "E020".to_string(),
+        file: file.to_string(),
+        line: 1,
+        column: 1,
+        message,
+        hint: hint.map(str::to_string),
+    }];
+    println!("{}", diagnostics::serialize_check_json(false, file, &diags));
+    std::process::exit(1);
+}
+
+fn run_check_json(input_path: &str, target: Target) {
     let (program, source_map) = match loader::load_program(input_path) {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -125,7 +220,7 @@ fn run_check_json(input_path: &str) {
         }
     };
 
-    if let Err(errs) = semantic::analyze(&program) {
+    if let Err(errs) = semantic::analyze_for_target(&program, target) {
         let diags: Vec<diagnostics::Diagnostic> = errs
             .iter()
             .map(|e| source_map.resolve_diagnostic(e.code, e.span, &e.message, e.hint.clone()))
@@ -144,39 +239,99 @@ fn run_check_json(input_path: &str) {
 }
 
 fn cmd_check(args: &[String]) {
-    match args {
-        [flag, input_path] if flag == "--json" => {
-            run_check_json(input_path);
+    let json_mode = args.iter().any(|a| a == "--json");
+    let (target, rest) = match extract_target(args) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            if json_mode {
+                let file = args
+                    .iter()
+                    .find(|a| !a.starts_with('-') && a.ends_with(".txr"))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                emit_check_json_error(
+                    file,
+                    msg,
+                    Some("Use '--target=node' ou '--target=web'."),
+                );
+            } else {
+                eprintln!("{msg}");
+                std::process::exit(1);
+            }
         }
-        [input_path, flag] if flag == "--json" => {
-            run_check_json(input_path);
+    };
+
+    match rest.as_slice() {
+        [flag, input_path] if flag == "--json" && !input_path.starts_with('-') => {
+            run_check_json(input_path, target);
+        }
+        [input_path, flag] if flag == "--json" && !input_path.starts_with('-') => {
+            run_check_json(input_path, target);
         }
         [input_path] if !input_path.starts_with('-') => {
-            let _ = load_and_analyze(input_path);
+            let _ = load_and_analyze(input_path, target);
             println!("OK: {input_path}");
         }
         _ => {
-            if args.iter().any(|a| a == "--json") {
-                let file = args
+            if json_mode {
+                let file = rest
                     .iter()
                     .find(|a| a.as_str() != "--json")
                     .map(String::as_str)
                     .unwrap_or("");
-                let diags = [diagnostics::Diagnostic {
-                    code: "E020".to_string(),
-                    file: file.to_string(),
-                    line: 1,
-                    column: 1,
-                    message: "Uso: trix check --json <arquivo.txr>".to_string(),
-                    hint: Some("Informe exatamente um arquivo .txr.".to_string()),
-                }];
-                println!("{}", diagnostics::serialize_check_json(false, file, &diags));
+                emit_check_json_error(
+                    file,
+                    "Uso: trix check --json [--target=node|--target=web] <arquivo.txr>"
+                        .to_string(),
+                    Some("Informe exatamente um arquivo .txr."),
+                );
             } else {
-                eprintln!("Uso: trix check <arquivo.txr>");
-                eprintln!("     trix check --json <arquivo.txr>");
+                eprintln!("Uso: trix check [--target=node|--target=web] <arquivo.txr>");
+                eprintln!("     trix check --json [--target=node|--target=web] <arquivo.txr>");
             }
             std::process::exit(1);
         }
+    }
+}
+
+fn cmd_build(args: &[String], usage: &str) {
+    let (target, rest) = extract_target(args).unwrap_or_else(|msg| {
+        eprintln!("{msg}");
+        std::process::exit(1);
+    });
+    let Some(input_path) = rest.first() else {
+        eprintln!("{usage}");
+        std::process::exit(1);
+    };
+    if input_path.starts_with('-') || rest.len() > 2 {
+        eprintln!("{usage}");
+        std::process::exit(1);
+    }
+    let output_path = rest
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| default_output_path(input_path));
+    compile_file(input_path, &output_path, target);
+    println!("Compilado com sucesso: {output_path}");
+}
+
+fn cmd_dev(args: &[String]) {
+    let usage = "Uso: trix dev <arquivo.txr> [--port <porta>]";
+    let (port, rest) = extract_port(args).unwrap_or_else(|msg| {
+        eprintln!("{msg}");
+        std::process::exit(1);
+    });
+    let [entry_path] = rest.as_slice() else {
+        eprintln!("{usage}");
+        std::process::exit(1);
+    };
+    if entry_path.starts_with('-') {
+        eprintln!("{usage}");
+        std::process::exit(1);
+    }
+    if let Err(err) = dev_server::run_dev_server(entry_path, port) {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 
@@ -240,9 +395,10 @@ fn cmd_fmt(args: &[String]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
+        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]");
         eprintln!("     trix run <arquivo.txr> [saida.mjs]");
-        eprintln!("     trix check [--json] <arquivo.txr>");
+        eprintln!("     trix dev <arquivo.txr> [--port <porta>]");
+        eprintln!("     trix check [--json] [--target=node|--target=web] <arquivo.txr>");
         eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
         eprintln!("     trix --help | --version");
         std::process::exit(1);
@@ -259,20 +415,10 @@ fn main() {
             cmd_check(&args[2..]);
         }
         "build" => {
-            let Some(input_path) = args.get(2) else {
-                eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
-                std::process::exit(1);
-            };
-            if args.len() > 4 {
-                eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
-                std::process::exit(1);
-            }
-            let output_path = args
-                .get(3)
-                .cloned()
-                .unwrap_or_else(|| default_output_path(input_path));
-            compile_file(input_path, &output_path);
-            println!("Compilado com sucesso: {output_path}");
+            cmd_build(
+                &args[2..],
+                "Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]",
+            );
         }
         "run" => {
             let Some(input_path) = args.get(2) else {
@@ -287,8 +433,11 @@ fn main() {
                 .get(3)
                 .cloned()
                 .unwrap_or_else(|| default_output_path(input_path));
-            compile_file(input_path, &output_path);
+            compile_file(input_path, &output_path, Target::Node);
             std::process::exit(run_js(&output_path));
+        }
+        "dev" => {
+            cmd_dev(&args[2..]);
         }
         "fmt" => {
             cmd_fmt(&args[2..]);
@@ -298,17 +447,11 @@ fn main() {
             eprintln!("Use 'trix --help' para ver os comandos disponíveis.");
             std::process::exit(1);
         }
-        input_path => {
-            if args.len() > 3 {
-                eprintln!("Uso: trix <arquivo.txr> [saida.mjs]");
-                std::process::exit(1);
-            }
-            let output_path = args
-                .get(2)
-                .cloned()
-                .unwrap_or_else(|| default_output_path(input_path));
-            compile_file(input_path, &output_path);
-            println!("Compilado com sucesso: {output_path}");
+        _input_path => {
+            cmd_build(
+                &args[1..],
+                "Uso: trix <arquivo.txr> [saida.mjs] [--target=node|--target=web]",
+            );
         }
     }
 }

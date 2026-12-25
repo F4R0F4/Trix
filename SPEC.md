@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.2.0`)
+# Trix Language Specification (`v1.3.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -698,6 +698,23 @@ main(
 load:main()
 ```
 
+### 6.2 Tree-shaking do Runtime & Alvo Web (`--target=web`) (`v1.3.0`)
+
+- **Tree-shaking modular do `RUNTIME_JS`:** o compilador analisa o uso real de módulos/helpers na AST (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e emite no `.mjs` **apenas** os helpers necessários:
+  - `node:fs/promises` só é importado quando `file:` é usado.
+  - `node:readline` (`_rl` / `_question`) só é importado/inicializado quando há uso real de `console:read*` (evitando abrir `stdin` em scripts que só usam `file:` ou `console:print*`).
+  - `node:process` (`stdin` / `stdout`) só é importado quando `console:readKey` (ou `console:read*`) é usado.
+  - `_console.close()` só é emitido em `_entry()` quando `target == node` e há uso de `console:read*`.
+- **Alvo `--target=web` (padrão `--target=node`):**
+  - Gera um ESModule `.mjs` 100% compatível com navegador (**zero imports `node:*`**).
+  - `console:print` / `console:printLine` usam `console.log`; `http:` usa `fetch` nativo; `time:` usa `Date.now` / `setTimeout`; `list:`, `map:`, `math:`, `text:`, `json:` e `convert:` funcionam normalmente.
+  - Usar `file:*` ou `console:read*` com `--target=web` gera erro semântico estruturado **`E039`** com `hint:` claro informando que o módulo/ação requer `--target=node`.
+  - **Exports nativos do bundle web:**
+    - `export const load = { <bloco>: (...args) => _block_<bloco>(...args), ... };`
+    - `export const kill = { <bloco>: () => { _active.get("<bloco>")?.abort(); _active.delete("<bloco>"); }, ... };`
+    - `export { state, _fn_<nome> as <nome>, ... };`
+    Permite que um `index.html` importe o `.mjs` diretamente via `<script type="module">` sem precisar de `server.mjs`.
+
 ## 7. Exemplo Completo (calc.txr)
 
 ```trix
@@ -729,20 +746,20 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.2.0`)
+## 8. Convenções para o Compilador (`v1.3.0`)
 
 - **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
-- **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v1.2.0 (planejado para `v1.3+`):** LSP completo (`tower-lsp`) e interop direta com pacotes npm externos.
+- **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
+- **Fora de escopo na v1.3.0 (planejado para `v1.4+`):** LSP completo (`tower-lsp`) e interop direta com pacotes npm externos.
 
-## 9. CLI Oficial, Formatador e Diagnósticos (`v1.1.0`)
+## 9. CLI Oficial, Formatador, Dev Server e Diagnósticos (`v1.3.0`)
 
 ### 9.1 Comandos da CLI
-- `trix build <arquivo.txr> [saida.mjs]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs`.
+- `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`).
 - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
-- `trix check <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou imprimindo diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`).
-- `trix check --json <arquivo.txr>`: executa `loader` + `semantic` e escreve JSON determinístico em `stdout` (serialização manual em Rust, sem `serde`):
+- `trix dev <arquivo.txr> [--port 3000]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto, monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
+- `trix check [--json] [--target=node|--target=web] <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`), ou JSON determinístico em `stdout`:
   `{ "ok": bool, "file": "...", "diagnostics": [{ "code": "E0xx", "file": "...", "line": 1, "column": 1, "message": "...", "hint": "..." | null }] }`, retornando `exit 0` quando `ok: true` e `exit 1` quando `ok: false`.
 - `trix fmt <arquivo.txr>`: formata o arquivo in-place.
 - `trix fmt --check <arquivo.txr>`: verifica se o arquivo já está formatado; retorna `exit 1` se divergir (uso em CI).
@@ -768,7 +785,7 @@ Cada erro emitido pelo compilador carrega `code` (`E0xx`), `file`, `line`, `colu
 | `E001`–`E003` | Léxico | Caractere inválido / `{}` / `;`, aspas duplas `"..."`, string não fechada |
 | `E010`–`E012` | Parser | Atribuição sem `attribute:`, literal de `struct` usando `:` em vez de `=`, token/estrutura inesperada |
 | `E020`–`E022` | Loader (`import`) | Arquivo não encontrado / erro de leitura, ciclo de `import`, instrução executável no topo de módulo importado |
-| `E030`–`E038` | Semântica | `E030` símbolo não declarado / shadowing / duplicado; `E031` tipo incompatível (incl. `+` com `text`); `E032` imutabilidade (parâmetro, `for`, `catch`, alvo de `let`); `E033` `vars`/`let` em escopo proibido (`if`/`while`/`for`/`try`/`catch`); `E034` pureza de `fn` / `let` (global, I/O ou ação assíncrona); `E035` ciclo em `let` ou `struct`; `E036` retorno ausente / `return` ou `break`/`continue` fora de contexto; `E037` aridade ou módulo/ação desconhecido; `E038` `struct` ou lista inválida (campo ausente/duplicado, `[]`/`json:parse` sem contexto tipado) |
+| `E030`–`E039` | Semântica | `E030` símbolo não declarado / shadowing / duplicado; `E031` tipo incompatível (incl. `+` com `text`); `E032` imutabilidade (parâmetro, `for`, `catch`, alvo de `let`); `E033` `vars`/`let` em escopo proibido (`if`/`while`/`for`/`try`/`catch`); `E034` pureza de `fn` / `let` (global, I/O ou ação assíncrona); `E035` ciclo em `let` ou `struct`; `E036` retorno ausente / `return` ou `break`/`continue` fora de contexto; `E037` aridade ou módulo/ação desconhecido; `E038` `struct` ou lista/mapa inválido (campo ausente/duplicado, `[]`/`map()`/`json:parse` sem contexto tipado); `E039` incompatibilidade de alvo (`file:*` ou `console:read*` em `--target=web`) |
 
 #### Formato no terminal
 ```text

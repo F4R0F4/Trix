@@ -4,11 +4,23 @@ use crate::parser::ast::*;
 use crate::semantic::SemanticContext;
 
 pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
+    generate_for_target(program, ctx, crate::Target::Node)
+}
+
+pub fn generate_for_target(
+    program: &Program,
+    ctx: &SemanticContext,
+    target: crate::Target,
+) -> String {
+    let usage = RuntimeUsage::scan(program);
     let mut out = String::new();
 
-    // Runtime padrão embutido (_console + controle de ciclo de vida)
-    out.push_str(RUNTIME_JS);
-    out.push('\n');
+    // Runtime modular (tree-shaking) conforme alvo (`node` | `web`)
+    let runtime = emit_runtime(&usage, target);
+    if !runtime.is_empty() {
+        out.push_str(&runtime);
+        out.push('\n');
+    }
 
     // Funções fábrica para valores padrão de structs
     let struct_names: HashSet<String> = ctx.symbols.structs.keys().cloned().collect();
@@ -147,27 +159,421 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
     }
 
     // Execução de instruções de topo (ex.: load:main())
-    out.push_str("async function _entry() {\n");
-    let mut entry_locals = HashSet::new();
-    for item in &program.items {
-        if let TopLevelItem::Stmt(stmt) = item {
-            out.push_str(&emit_stmt(
-                stmt,
-                "",
-                false,
-                1,
-                &mut loop_counter,
-                &mut entry_locals,
-                &struct_names,
-                ctx,
-            ));
+    let needs_entry = usage.has_entry_stmts
+        || (target == crate::Target::Node && usage.uses_console_read);
+    if needs_entry {
+        out.push_str("async function _entry() {\n");
+        let mut entry_locals = HashSet::new();
+        for item in &program.items {
+            if let TopLevelItem::Stmt(stmt) = item {
+                out.push_str(&emit_stmt(
+                    stmt,
+                    "",
+                    false,
+                    1,
+                    &mut loop_counter,
+                    &mut entry_locals,
+                    &struct_names,
+                    ctx,
+                ));
+            }
+        }
+        if target == crate::Target::Node && usage.uses_console_read {
+            out.push_str("  _console.close();\n");
+        }
+        out.push_str("}\n\n");
+        out.push_str("await _entry();\n");
+    }
+
+    if target == crate::Target::Web {
+        let mut block_names: Vec<&str> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopLevelItem::Block(b) => Some(b.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        block_names.sort_unstable();
+
+        let mut fn_names: Vec<&str> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopLevelItem::FnDef(f) if f.name != "state" => Some(f.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        fn_names.sort_unstable();
+
+        if needs_entry {
+            out.push('\n');
+        }
+
+        if block_names.is_empty() {
+            out.push_str("export const load = {};\n\n");
+            out.push_str("export const kill = {};\n\n");
+        } else {
+            out.push_str("export const load = {\n");
+            for name in &block_names {
+                out.push_str(&format!("  {name}: (...args) => _block_{name}(...args),\n"));
+            }
+            out.push_str("};\n\n");
+
+            out.push_str("export const kill = {\n");
+            for name in &block_names {
+                out.push_str(&format!(
+                    "  {name}: () => {{ _active.get(\"{name}\")?.abort(); _active.delete(\"{name}\"); }},\n"
+                ));
+            }
+            out.push_str("};\n\n");
+        }
+
+        if fn_names.is_empty() {
+            out.push_str("export { state };\n");
+        } else {
+            let mut exports = vec!["state".to_string()];
+            for name in &fn_names {
+                exports.push(format!("_fn_{name} as {name}"));
+            }
+            out.push_str(&format!("export {{ {} }};\n", exports.join(", ")));
         }
     }
-    out.push_str("  _console.close();\n");
-    out.push_str("}\n\n");
-    out.push_str("await _entry();\n");
 
     out
+}
+
+#[derive(Debug, Default)]
+struct RuntimeUsage {
+    uses_console_print: bool,
+    uses_console_read: bool,
+    uses_console_read_key: bool,
+    uses_list: bool,
+    uses_map: bool,
+    uses_math: bool,
+    uses_text: bool,
+    uses_json: bool,
+    uses_convert: bool,
+    uses_file: bool,
+    uses_time: bool,
+    uses_http: bool,
+    has_entry_stmts: bool,
+}
+
+impl RuntimeUsage {
+    fn scan(program: &Program) -> Self {
+        let mut usage = Self::default();
+        for item in &program.items {
+            match item {
+                TopLevelItem::Import { .. } => {}
+                TopLevelItem::VarsBlock(decls) => {
+                    for decl in decls {
+                        usage.scan_type(&decl.var_type);
+                    }
+                }
+                TopLevelItem::StructDef(def) => {
+                    for field in &def.fields {
+                        usage.scan_type(&field.var_type);
+                    }
+                }
+                TopLevelItem::FnDef(f) => {
+                    for param in &f.params {
+                        usage.scan_type(&param.var_type);
+                    }
+                    usage.scan_type(&f.return_type);
+                    for stmt in &f.body {
+                        usage.scan_stmt(stmt);
+                    }
+                }
+                TopLevelItem::Block(block) => {
+                    for param in &block.params {
+                        usage.scan_type(&param.var_type);
+                    }
+                    for stmt in &block.body {
+                        usage.scan_stmt(stmt);
+                    }
+                }
+                TopLevelItem::Stmt(stmt) => {
+                    usage.has_entry_stmts = true;
+                    usage.scan_stmt(stmt);
+                }
+            }
+        }
+        usage
+    }
+
+    fn scan_type(&mut self, ty: &VarType) {
+        match ty {
+            VarType::List(inner) => self.scan_type(inner),
+            VarType::Map(k, v) => {
+                self.uses_map = true;
+                self.scan_type(k);
+                self.scan_type(v);
+            }
+            VarType::Num | VarType::Text | VarType::Char | VarType::Bool | VarType::Struct(_) => {}
+        }
+    }
+
+    fn record_call(&mut self, module: &str, action: &str) {
+        match (module, action) {
+            ("console", "print" | "printLine") => self.uses_console_print = true,
+            ("console", "readKey") => {
+                self.uses_console_read = true;
+                self.uses_console_read_key = true;
+            }
+            ("console", "read" | "readNum" | "readChar" | "readBool") => {
+                self.uses_console_read = true;
+            }
+            ("list", _) => self.uses_list = true,
+            ("map", _) => self.uses_map = true,
+            ("math", _) => self.uses_math = true,
+            ("text", _) => self.uses_text = true,
+            ("json", _) => self.uses_json = true,
+            ("convert", _) => self.uses_convert = true,
+            ("file", _) => self.uses_file = true,
+            ("time", _) => self.uses_time = true,
+            ("http", _) => self.uses_http = true,
+            _ => {}
+        }
+    }
+
+    fn scan_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::LocalVars { decls, .. } => {
+                for decl in decls {
+                    self.scan_type(&decl.var_type);
+                }
+            }
+            Stmt::Attribute { value, .. } => self.scan_expr(value),
+            Stmt::AttributeIndex { index, value, .. } => {
+                self.uses_list = true;
+                self.scan_expr(index);
+                self.scan_expr(value);
+            }
+            Stmt::AttributePath { steps, value, .. } => {
+                for step in steps {
+                    if let AccessStep::Index(idx) = step {
+                        self.uses_list = true;
+                        self.scan_expr(idx);
+                    }
+                }
+                self.scan_expr(value);
+            }
+            Stmt::LetFormula { expr, .. } => self.scan_expr(expr),
+            Stmt::Load { args, .. } => {
+                for arg in args {
+                    self.scan_expr(arg);
+                }
+            }
+            Stmt::Kill { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Call {
+                module,
+                action,
+                args,
+                ..
+            } => {
+                self.record_call(module, action);
+                self.scan_call_args(args);
+            }
+            Stmt::Pipe { steps, .. } => {
+                for step in steps {
+                    self.scan_stmt(step);
+                }
+            }
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.scan_condition(condition);
+                for s in then_body {
+                    self.scan_stmt(s);
+                }
+                if let Some(else_stmts) = else_body {
+                    for s in else_stmts {
+                        self.scan_stmt(s);
+                    }
+                }
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                self.scan_condition(condition);
+                for s in body {
+                    self.scan_stmt(s);
+                }
+            }
+            Stmt::For { source, body, .. } => {
+                match source {
+                    ForSource::Range { start, end } => {
+                        self.scan_expr(start);
+                        self.scan_expr(end);
+                    }
+                    ForSource::Iterable(expr) => self.scan_expr(expr),
+                }
+                for s in body {
+                    self.scan_stmt(s);
+                }
+            }
+            Stmt::Return { value, .. } | Stmt::Throw { value, .. } => {
+                self.scan_expr(value);
+            }
+            Stmt::TryCatch {
+                try_body,
+                catch_body,
+                ..
+            } => {
+                for s in try_body {
+                    self.scan_stmt(s);
+                }
+                for s in catch_body {
+                    self.scan_stmt(s);
+                }
+            }
+        }
+    }
+
+    fn scan_condition(&mut self, cond: &Condition) {
+        match cond {
+            Condition::Expr(e) => self.scan_expr(e),
+            Condition::Distributed { value, .. } => self.scan_expr(value),
+        }
+    }
+
+    fn scan_call_args(&mut self, args: &[CallArg]) {
+        for arg in args {
+            match arg {
+                CallArg::Expr(e) => self.scan_expr(e),
+                CallArg::Interpolated(parts) => {
+                    for p in parts {
+                        self.scan_expr(p);
+                    }
+                }
+            }
+        }
+    }
+
+    fn scan_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Ident(_) => {}
+            ExprKind::Unary { expr: inner, .. } => self.scan_expr(inner),
+            ExprKind::Binary { left, right, .. } => {
+                self.scan_expr(left);
+                self.scan_expr(right);
+            }
+            ExprKind::Call {
+                module,
+                action,
+                args,
+            } => {
+                self.record_call(module, action);
+                self.scan_call_args(args);
+            }
+            ExprKind::FnCall { args, .. } | ExprKind::ListLit(args) => {
+                for arg in args {
+                    self.scan_expr(arg);
+                }
+            }
+            ExprKind::MapLit(entries) => {
+                self.uses_map = true;
+                for (k, v) in entries {
+                    self.scan_expr(k);
+                    self.scan_expr(v);
+                }
+            }
+            ExprKind::Index { target, index } => {
+                self.uses_list = true;
+                self.scan_expr(target);
+                self.scan_expr(index);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, val) in fields {
+                    self.scan_expr(val);
+                }
+            }
+            ExprKind::FieldAccess { target, .. } => self.scan_expr(target),
+        }
+    }
+}
+
+fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    // Imports Node.js emitidos apenas quando estritamente necessários
+    if target == crate::Target::Node {
+        let mut imports = Vec::new();
+        if usage.uses_console_read {
+            imports.push("import { createInterface } from \"node:readline\";");
+            imports.push("import { stdin, stdout } from \"node:process\";");
+        }
+        if usage.uses_file {
+            imports.push("import { readFile, writeFile, appendFile, access } from \"node:fs/promises\";");
+        }
+        if !imports.is_empty() {
+            parts.push(imports.join("\n"));
+        }
+    }
+
+    // Módulo _console conforme alvo e uso real
+    match target {
+        crate::Target::Node => {
+            if usage.uses_console_read {
+                let mut console_js = String::from(RUNTIME_READLINE_JS);
+                if usage.uses_console_read_key {
+                    console_js.push_str(RUNTIME_CONSOLE_READ_KEY_JS);
+                }
+                console_js.push_str("  close() { _rl.close(); },\n};");
+                parts.push(console_js);
+            } else if usage.uses_console_print {
+                parts.push(RUNTIME_CONSOLE_NODE_LIGHT_JS.to_string());
+            }
+        }
+        crate::Target::Web => {
+            if usage.uses_console_print {
+                parts.push(RUNTIME_CONSOLE_WEB_JS.to_string());
+            }
+        }
+    }
+
+    if usage.uses_list {
+        parts.push(RUNTIME_LIST_JS.to_string());
+    }
+    if usage.uses_map {
+        parts.push(RUNTIME_MAP_JS.to_string());
+    }
+    if usage.uses_math {
+        parts.push(RUNTIME_MATH_JS.to_string());
+    }
+    if usage.uses_text {
+        parts.push(RUNTIME_TEXT_JS.to_string());
+    }
+    if usage.uses_json {
+        parts.push(RUNTIME_JSON_JS.to_string());
+    }
+    if usage.uses_convert {
+        parts.push(RUNTIME_CONVERT_JS.to_string());
+    }
+    if target == crate::Target::Node && usage.uses_file {
+        parts.push(RUNTIME_FILE_JS.to_string());
+    }
+    if usage.uses_time {
+        parts.push(RUNTIME_TIME_JS.to_string());
+    }
+    if usage.uses_http {
+        parts.push(RUNTIME_HTTP_JS.to_string());
+    }
+
+    if parts.is_empty() {
+        String::new()
+    } else {
+        let mut out = parts.join("\n\n");
+        out.push('\n');
+        out
+    }
 }
 
 fn collect_formulas<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Expr)>) {
@@ -946,11 +1352,7 @@ fn escape_template(s: &str) -> String {
         .replace('\t', "\\t")
 }
 
-const RUNTIME_JS: &str = r#"import { createInterface } from "node:readline";
-import { stdin, stdout } from "node:process";
-import { readFile, writeFile, appendFile, access } from "node:fs/promises";
-
-const _rl = createInterface({ input: stdin, output: stdout, terminal: Boolean(stdin.isTTY) });
+const RUNTIME_READLINE_JS: &str = r#"const _rl = createInterface({ input: stdin, output: stdout, terminal: Boolean(stdin.isTTY) });
 const _lineQueue = [];
 const _lineWaiters = [];
 let _rlClosed = false;
@@ -1004,8 +1406,8 @@ function _question(prompt = "", signal) {
 }
 
 const _console = {
-  async print(...args) { stdout.write(args.join("")); },
-  async printLine(...args) { console.log(args.join("")); },
+  async print(...args) { stdout.write(args.map(String).join("")); },
+  async printLine(...args) { console.log(args.map(String).join("")); },
   async read(prompt = "", signal) { return (await _question(prompt, signal)).trim(); },
   async readNum(prompt = "", signal) {
     while (true) {
@@ -1033,7 +1435,9 @@ const _console = {
       console.log("Invalid option, use y/n.");
     }
   },
-  async readKey(prompt = "", signal) {
+"#;
+
+const RUNTIME_CONSOLE_READ_KEY_JS: &str = r#"  async readKey(prompt = "", signal) {
     if (signal?.aborted) return "";
     if (!stdin.isTTY) {
       const line = await _question(prompt, signal);
@@ -1067,19 +1471,35 @@ const _console = {
       stdin.on("data", onData);
     });
   },
-  close() { _rl.close(); },
-};
+"#;
 
-const _list = {
+const RUNTIME_CONSOLE_NODE_LIGHT_JS: &str = r#"const _console = {
+  print(...args) { process.stdout.write(args.map(String).join("")); },
+  printLine(...args) { console.log(args.map(String).join("")); },
+  close() {},
+};"#;
+
+const RUNTIME_CONSOLE_WEB_JS: &str = r#"const _console = {
+  print(...args) { console.log(args.map(String).join("")); },
+  printLine(...args) { console.log(args.map(String).join("")); },
+  close() {},
+};"#;
+
+const RUNTIME_LIST_JS: &str = r#"const _list = {
   get(arr, idx) {
-    if (arr instanceof Map) return _map.get(arr, idx);
+    if (arr instanceof Map) {
+      if (!arr.has(idx)) {
+        throw new RangeError(`Map key not found: ${String(idx)}`);
+      }
+      return arr.get(idx);
+    }
     if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
       throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
     }
     return arr[idx];
   },
   set(arr, idx, val) {
-    if (arr instanceof Map) { _map.set(arr, idx, val); return; }
+    if (arr instanceof Map) { arr.set(idx, val); return; }
     if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
       throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
     }
@@ -1102,9 +1522,9 @@ const _list = {
   clear(arr) { arr.length = 0; },
   slice(arr, start, end) { return arr.slice(start, end); },
   concat(a, b) { return a.concat(b); },
-};
+};"#;
 
-const _map = {
+const RUNTIME_MAP_JS: &str = r#"const _map = {
   get(m, k) {
     if (!m.has(k)) {
       throw new RangeError(`Map key not found: ${String(k)}`);
@@ -1119,9 +1539,9 @@ const _map = {
   getOr(m, k, fallback) { return m.has(k) ? m.get(k) : fallback; },
   keys(m) { return Array.from(m.keys()); },
   values(m) { return Array.from(m.values()); },
-};
+};"#;
 
-const _math = {
+const RUNTIME_MATH_JS: &str = r#"const _math = {
   abs(x) { return Math.abs(x); },
   floor(x) { return Math.floor(x); },
   ceil(x) { return Math.ceil(x); },
@@ -1130,9 +1550,9 @@ const _math = {
   min(a, b) { return Math.min(a, b); },
   max(a, b) { return Math.max(a, b); },
   pow(base, exp) { return Math.pow(base, exp); },
-};
+};"#;
 
-const _text = {
+const RUNTIME_TEXT_JS: &str = r#"const _text = {
   len(s) { return s.length; },
   upper(s) { return s.toUpperCase(); },
   lower(s) { return s.toLowerCase(); },
@@ -1141,9 +1561,9 @@ const _text = {
   replace(s, from, to) { return s.replaceAll(from, to); },
   split(s, sep) { return s.split(sep); },
   join(parts, sep) { return parts.join(sep); },
-};
+};"#;
 
-function _validateJsonSchema(val, schema, path = "$") {
+const RUNTIME_JSON_JS: &str = r#"function _validateJsonSchema(val, schema, path = "$") {
   switch (schema.kind) {
     case "num":
       if (typeof val !== "number" || !Number.isFinite(val)) {
@@ -1211,9 +1631,9 @@ const _json = {
     const parsed = JSON.parse(raw);
     return _validateJsonSchema(parsed, schema);
   },
-};
+};"#;
 
-const _convert = {
+const RUNTIME_CONVERT_JS: &str = r#"const _convert = {
   toText(val) { return String(val); },
   toNum(val) {
     if (typeof val === "boolean") return val ? 1 : 0;
@@ -1236,9 +1656,9 @@ const _convert = {
     if (["false", "0", "n", "nao", "não", "no"].includes(normalized)) return false;
     throw new Error(`convert:toBool: valor booleano inválido: "${normalized}"`);
   },
-};
+};"#;
 
-const _file = {
+const RUNTIME_FILE_JS: &str = r#"const _file = {
   async read(path, signal) {
     if (signal?.aborted) return "";
     try {
@@ -1275,9 +1695,9 @@ const _file = {
       return false;
     }
   },
-};
+};"#;
 
-const _time = {
+const RUNTIME_TIME_JS: &str = r#"const _time = {
   now() { return Date.now(); },
   sleep(ms, signal) {
     if (signal?.aborted) return Promise.resolve();
@@ -1295,9 +1715,9 @@ const _time = {
       }
     });
   },
-};
+};"#;
 
-const _http = {
+const RUNTIME_HTTP_JS: &str = r#"const _http = {
   async _request(url, options, signal) {
     if (signal?.aborted) return "";
     try {
@@ -1337,5 +1757,4 @@ const _http = {
       signal,
     );
   },
-};
-"#;
+};"#;

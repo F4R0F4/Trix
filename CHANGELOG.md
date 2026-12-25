@@ -4,6 +4,24 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.3.0] - 2026-12-25
+
+### Adicionado
+- **Tree-shaking do runtime JavaScript (`src/codegen/javascript.rs`):**
+  - Análise estática `RuntimeUsage::scan` emite apenas os módulos auxiliares efetivamente usados (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e os imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) estritamente necessários.
+  - Bundles só com `console:print`/`printLine` não carregam `node:readline`, `_rl`, `_question` nem `_console.close()`; bundles mínimos emitem zero helpers e zero imports `node:*`.
+- **Alvo de compilação 100% Browser (`--target=web` em `src/lib.rs`, `src/semantic/*`, `src/codegen/javascript.rs`, `src/main.rs`):**
+  - Suporte a `--target=node` (padrão) e `--target=web` em `trix build`, `trix <arquivo.txr>` e `trix check [--json]`.
+  - Validação estática por alvo: `file:*` e `console:read*` (`read`, `readNum`, `readChar`, `readBool`, `readKey`) em `--target=web` emitem o diagnóstico estruturado **`E039`** com `hint:` acionável (texto e JSON).
+  - Bundles `--target=web` emitem zero imports `node:*`, usam `console.log` para `console:print`/`printLine` e exportam automaticamente a API ESM: `export const load = { ... }`, `export const kill = { ... }` e `export { state, _fn_nome as nome }`.
+- **Servidor de desenvolvimento com Live Reload (`src/dev_server.rs`, `trix dev`):**
+  - Novo subcomando `trix dev <arquivo.txr> [--port <porta>]` (padrão `3000`, zero dependências externas) que compila continuamente com `--target=web` para `<dir>/dist/<stem>.mjs`, serve arquivos estáticos com proteção contra path traversal (`403 Forbidden`), injeta `<script>new EventSource('/__trix_events')...</script>` em `.html`, monitora `.txr` (incluindo imports) e `.html`/`.css` e permanece online durante erros de compilação recuperando automaticamente ao corrigir o arquivo.
+- **Showcase Web 100% Browser (`examples/web_demo/`):**
+  - `examples/web_demo/app.txr` + `examples/web_demo/index.html` (sem `server.mjs`) exercitando `struct`, `map<K, V>`, `fn` pura, `let` reativo, `convert:toNum`/`toBool`/`toText` e `try`/`catch`/`throw`, importando `{ state, load, kill, formatSummary }` direto de `./dist/app.mjs`.
+- **Testes, VS Code e documentação:**
+  - Nova suíte `tests/v13_target_dev_tests.rs` (7 testes cobrindo tree-shaking, `--target=web` ESM + `E039` e `trix dev` E2E) e 6 testes unitários em `src/dev_server.rs` (total: **159/159 testes**).
+  - Extensão VS Code atualizada para `1.3.0` (`editors/vscode/package.json`) e documentação sincronizada (`SPEC.md`, `docs/REFERENCE.md`, `README.md`, `AI_CONTEXT.md`).
+
 ## [1.2.0] - 2026-12-25
 
 ### Adicionado

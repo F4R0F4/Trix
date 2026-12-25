@@ -1,12 +1,12 @@
-# Trix `v1.2.0` — Referência Rápida da Linguagem
+# Trix `v1.3.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.2.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.3.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
 ## 1. Modelo Mental em 5 Pontos
 
-1. **Arquivo e saída:** código-fonte `.txr` compilado por um compilador Rust (zero deps) para um **único bundle JavaScript ESModule (`.mjs`)** compatível com Node.js e Bun.
+1. **Arquivo e saída:** código-fonte `.txr` compilado por um compilador Rust (zero deps) para um **único bundle JavaScript ESModule (`.mjs`)** com **tree-shaking do runtime** para Node.js, Bun ou **navegador puro (`--target=web`)**.
 2. **Tipagem estática estrita:** toda variável tem tipo explícito em `vars(...)`; **zero coerção implícita** (`num`, `text`, `char`, `bool`, `list<T>`, `map<K, V>`, `struct`).
 3. **Reatividade lazy (`let`):** `let (expr = destino)` cria um getter JS reavaliado a cada leitura, com detecção estática de ciclos; alvos de `let` são somente-leitura.
 4. **Ciclo de vida de blocos (`load:` / `kill:`):** blocos são camadas assíncronas idempotentes por nome (`_active: Map<nome, AbortController>`); `kill:alvo()` aborta operações `await` pendentes cooperativamente.
@@ -293,11 +293,12 @@ try (
 
 | Comando | Ação |
 | --- | --- |
-| `trix build <arq.txr> [saida.mjs]` | Compila (com imports) para bundle único (padrão `dist/<stem>.mjs`) |
-| `trix <arq.txr> [saida.mjs]` | Alias retrocompatível para `trix build` |
-| `trix run <arq.txr> [saida.mjs]` | Compila e executa via `node` (fallback `bun`), herdando `stdio` |
-| `trix check <arq.txr>` | Valida loader + semântica sem emitir `.mjs` (exit 0 ou diagnósticos `E0xx` + `hint`) |
-| `trix check --json <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
+| `trix build <arq.txr> [saida.mjs] [--target=node\|--target=web]` | Compila (com imports e tree-shaking) para bundle único (padrão `dist/<stem>.mjs`, alvo padrão `node`) |
+| `trix <arq.txr> [saida.mjs] [--target=node\|--target=web]` | Alias retrocompatível para `trix build` |
+| `trix run <arq.txr> [saida.mjs]` | Compila (`--target=node`) e executa via `node` (fallback `bun`), herdando `stdio` |
+| `trix dev <arq.txr> [--port <n>]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
+| `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
+| `trix check --json [--target=node\|--target=web] <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
 | `trix fmt --check <arq.txr>` | Exit 1 se não estiver formatado (uso em CI) |
 | `trix fmt --stdin` | Lê de `stdin`, escreve formatado em `stdout`; erro vai **só** em `stderr` (exit 1) |
@@ -305,6 +306,14 @@ try (
 | `trix -h` / `--help` | Exibe ajuda de uso |
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
+
+### Alvos de Compilação, Tree-Shaking e `trix dev` (`v1.3.0`)
+
+- **Tree-shaking do runtime:** o codegen analisa quais módulos (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) são realmente usados e omite todo o resto. Um programa mínimo gera zero helpers e zero imports `node:*`.
+- **`--target=web`:**
+  - Proíbe estaticamente módulos exclusivos de Node.js (`file:*` e `console:read` / `readNum` / `readChar` / `readBool` / `readKey`) emitindo diagnóstico estruturado **`E039`** + `hint:` (em texto e em `check --json --target=web`).
+  - Emite zero `node:*`, substitui `console:print` / `console:printLine` por `console.log(...)` e exporta automaticamente a API ESM: `export const load = { ... }`, `export const kill = { ... }` e `export { state, _fn_nome as nome }`.
+- **`trix dev <arquivo.txr> [--port <n>]`:** compila automaticamente com `--target=web` para `<dir>/dist/<stem>.mjs`, serve arquivos estáticos com proteção contra path traversal (`403 Forbidden`), injeta `<script>new EventSource('/__trix_events').onmessage = () => location.reload();</script>` em páginas `.html`, monitora alterações em `.txr` (incluindo imports) e `.html`/`.css` e permanece online exibindo diagnósticos no terminal quando há erro de compilação.
 
 ---
 
@@ -323,6 +332,7 @@ try (
 - **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.
 - **Mutadores de `list:` e `map:`** não aceitam destino imutável nem interpolação; em `fn`, apenas `vars(...)` local.
 - **`+` não concatena `text` e não existe conversão implícita:** `'a' + 'b'` e `'x' + 1` são erro `E031` — use interpolação em `console:printLine('a' 'b')`, `text:join(['a', 'b'], '')` ou conversões explícitas `convert:toText` / `convert:toNum` / `convert:toBool`.
+- **`file:*` e `console:read*` em `--target=web`:** geram erro semântico **`E039`** (`hint:` orientando usar `--target=node` ou remover APIs exclusivas de terminal/filesystem).
 
 ---
 

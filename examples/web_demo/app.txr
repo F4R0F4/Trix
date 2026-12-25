@@ -1,0 +1,147 @@
+<> Showcase Web 100% Browser — Trix v1.3.0 (--target=web + trix dev)
+
+struct Expense(
+  text: title
+  num: amount
+  bool: paid
+)
+
+fn validateTitle(text: raw) -> text (
+  vars(
+    text: cleaned
+  )
+  attribute:cleaned = text:trim(raw)
+  if text:len(cleaned) == 0 then throw 'Informe um título para a despesa.'
+  return cleaned
+)
+
+fn parseAmount(text: raw) -> num (
+  vars(
+    num: value
+  )
+  attribute:value = convert:toNum(raw)
+  if value <= 0 then throw 'O valor deve ser maior que zero.'
+  return value
+)
+
+fn totalPaid(map<text, Expense>: book) -> num (
+  vars(
+    num: sum
+    list<Expense>: entries
+  )
+  attribute:entries = map:values(book)
+  for (item in entries) (
+    if item.paid then
+      attribute:sum = sum + item.amount
+    end
+  )
+  return sum
+)
+
+fn totalPending(map<text, Expense>: book) -> num (
+  vars(
+    num: sum
+    list<Expense>: entries
+  )
+  attribute:entries = map:values(book)
+  for (item in entries) (
+    if not item.paid then
+      attribute:sum = sum + item.amount
+    end
+  )
+  return sum
+)
+
+fn formatSummary(map<text, Expense>: book) -> text (
+  vars(
+    num: total
+    num: paid
+    num: pending
+  )
+  attribute:paid = totalPaid(book)
+  attribute:pending = totalPending(book)
+  attribute:total = paid + pending
+  return text:join([
+    'Total: R$ ',
+    convert:toText(total),
+    ' | Pago: R$ ',
+    convert:toText(paid),
+    ' | Pendente: R$ ',
+    convert:toText(pending)
+    ], '')
+)
+
+vars(
+  map<text, Expense>: expenses
+  num: itemCount, paidTotal, pendingTotal, nextSeq
+  text: lastError, statusMessage
+)
+
+let (map:len(expenses) = itemCount)
+let (totalPaid(expenses) = paidTotal)
+let (totalPending(expenses) = pendingTotal)
+
+seed(
+  map:clear(expenses)
+  attribute:expenses = map(
+    'exp-1' = Expense(title = 'Domínio .dev', amount = 85, paid = true),
+    'exp-2' = Expense(title = 'Servidor Cloud', amount = 240, paid = true),
+    'exp-3' = Expense(title = 'Design System', amount = 175, paid = false)
+  )
+  attribute:nextSeq = 4
+  attribute:lastError = ''
+  attribute:statusMessage = 'Dados iniciais carregados no navegador.'
+  console:printLine('[web_demo] seed pronto: ' (formatSummary(expenses)))
+)
+
+addExpense(text: rawTitle, text: rawAmount, text: rawPaid)(
+  vars(
+    text: title, key
+    num: amount
+    bool: paid
+  )
+  try (
+    attribute:title = validateTitle(rawTitle)
+    attribute:amount = parseAmount(rawAmount)
+    attribute:paid = convert:toBool(rawPaid)
+    attribute:key = text:join(['exp-', convert:toText(nextSeq)], '')
+    attribute:nextSeq = nextSeq + 1
+    map:set(expenses, key, Expense(title = title, amount = amount, paid = paid))
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Despesa "', title, '" adicionada (', key, ').'], '')
+  ) catch (err) (
+    attribute:lastError = err
+    attribute:statusMessage = ''
+  )
+)
+
+togglePaid(text: key)(
+  vars(
+    Expense: current
+  )
+  try (
+    attribute:current = expenses[key]
+    attribute:expenses[key].paid = not current.paid
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Status atualizado para ', key, '.'], '')
+  ) catch (err) (
+    attribute:lastError = err
+    attribute:statusMessage = ''
+  )
+)
+
+removeExpense(text: key)(
+  vars(
+    bool: removed
+  )
+  attribute:removed = map:remove(expenses, key)
+  if removed then
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Despesa ', key, ' removida.'], '')
+  else
+    attribute:lastError = text:join(['Chave não encontrada: ', key], '')
+    attribute:statusMessage = ''
+  end
+)
+
+load:seed()

@@ -14,18 +14,26 @@ pub struct SemanticContext {
 }
 
 pub fn analyze(program: &Program) -> Result<SemanticContext, Vec<SemanticError>> {
+    analyze_for_target(program, crate::Target::Node)
+}
+
+pub fn analyze_for_target(
+    program: &Program,
+    target: crate::Target,
+) -> Result<SemanticContext, Vec<SemanticError>> {
     let symbols = SymbolTable::build(program)?;
     let (let_deps, mut dep_errs) = dependency::check_let_cycles(program);
     let let_targets: HashSet<String> = let_deps.keys().cloned().collect();
 
     let mut errors = Vec::new();
-    let json_parse_types = match type_checker::check_program(program, &symbols, &let_targets) {
-        Ok(map) => map,
-        Err(mut e) => {
-            errors.append(&mut e);
-            HashMap::new()
-        }
-    };
+    let json_parse_types =
+        match type_checker::check_program_for_target(program, &symbols, &let_targets, target) {
+            Ok(map) => map,
+            Err(mut e) => {
+                errors.append(&mut e);
+                HashMap::new()
+            }
+        };
     errors.append(&mut dep_errs);
 
     if errors.is_empty() {
