@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::diagnostics;
+use crate::diagnostics::{self, Diagnostic};
 use crate::lexer::{Lexer, Span};
 use crate::parser::ast::{Program, Stmt, TopLevelItem};
 use crate::parser::parser::Parser;
@@ -40,10 +40,14 @@ impl SourceMap {
         base_offset
     }
 
-    pub fn format_diagnostic(&self, kind: &str, span: Span, message: &str) -> String {
-        if let Some(entry) = self.files.iter().find(|entry| {
+    fn find_entry(&self, span: Span) -> Option<&SourceFile> {
+        self.files.iter().find(|entry| {
             entry.base_offset <= span.start && span.start <= entry.base_offset + entry.source.len()
-        }) {
+        })
+    }
+
+    pub fn format_diagnostic(&self, kind: &str, span: Span, message: &str) -> String {
+        if let Some(entry) = self.find_entry(span) {
             let local_span = Span {
                 start: span.start.saturating_sub(entry.base_offset),
                 end: span.end.saturating_sub(entry.base_offset),
@@ -59,11 +63,72 @@ impl SourceMap {
             format!("{kind}: {message}")
         }
     }
+
+    pub fn resolve_diagnostic(
+        &self,
+        code: &str,
+        span: Span,
+        message: &str,
+        hint: Option<String>,
+    ) -> Diagnostic {
+        if let Some(entry) = self.find_entry(span) {
+            let local_start = span.start.saturating_sub(entry.base_offset);
+            let (line, column) = diagnostics::span_to_line_col(&entry.source, local_start);
+            Diagnostic {
+                code: code.to_string(),
+                file: entry.path.clone(),
+                line,
+                column,
+                message: message.to_string(),
+                hint,
+            }
+        } else {
+            Diagnostic {
+                code: code.to_string(),
+                file: String::new(),
+                line: 1,
+                column: 1,
+                message: message.to_string(),
+                hint,
+            }
+        }
+    }
+
+    pub fn format_structured_diagnostic(
+        &self,
+        kind: &str,
+        code: &str,
+        span: Span,
+        message: &str,
+        hint: Option<&str>,
+    ) -> String {
+        if let Some(entry) = self.find_entry(span) {
+            let local_span = Span {
+                start: span.start.saturating_sub(entry.base_offset),
+                end: span.end.saturating_sub(entry.base_offset),
+            };
+            diagnostics::format_structured_diagnostic(
+                kind,
+                code,
+                Some(&entry.path),
+                &entry.source,
+                local_span,
+                message,
+                hint,
+            )
+        } else {
+            match hint {
+                Some(h) => format!("{kind} [{code}]: {message}\n  hint: {h}"),
+                None => format!("{kind} [{code}]: {message}"),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct LoadError {
     pub message: String,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl fmt::Display for LoadError {
@@ -110,11 +175,26 @@ impl Loader {
     }
 
     fn visit(&mut self, canon_path: PathBuf, is_entry: bool) -> Result<(), LoadError> {
-        let source = fs::read_to_string(&canon_path).map_err(|e| LoadError {
-            message: format!(
-                "Erro ao ler '{}': {e}",
-                canon_path.to_string_lossy()
-            ),
+        let source = fs::read_to_string(&canon_path).map_err(|e| {
+            let file = canon_path.to_string_lossy().into_owned();
+            let raw_msg = format!("Erro ao ler '{file}': {e}");
+            let hint =
+                Some("Verifique permissões de leitura e se o arquivo é UTF-8 válido.".to_string());
+            let diag = Diagnostic {
+                code: "E020".to_string(),
+                file: file.clone(),
+                line: 1,
+                column: 1,
+                message: raw_msg.clone(),
+                hint: hint.clone(),
+            };
+            LoadError {
+                message: format!(
+                    "Erro de leitura [E020] em {file}:1:1: {raw_msg}\n  hint: {}",
+                    hint.as_deref().unwrap()
+                ),
+                diagnostics: vec![diag],
+            }
         })?;
 
         let path_str = canon_path.to_string_lossy().into_owned();
@@ -123,19 +203,45 @@ impl Loader {
 
         let tokens = Lexer::new_with_offset(source_ref, base_offset)
             .tokenize()
-            .map_err(|err| LoadError {
-                message: self
-                    .source_map
-                    .format_diagnostic("Erro léxico", err.span, &err.message),
+            .map_err(|err| {
+                let diag = self.source_map.resolve_diagnostic(
+                    err.code,
+                    err.span,
+                    &err.message,
+                    err.hint.clone(),
+                );
+                let formatted = self.source_map.format_structured_diagnostic(
+                    "Erro léxico",
+                    err.code,
+                    err.span,
+                    &err.message,
+                    err.hint.as_deref(),
+                );
+                LoadError {
+                    message: formatted,
+                    diagnostics: vec![diag],
+                }
             })?;
 
-        let program = Parser::new(tokens)
-            .parse_program()
-            .map_err(|err| LoadError {
-                message: self
-                    .source_map
-                    .format_diagnostic("Erro sintático", err.span, &err.message),
-            })?;
+        let program = Parser::new(tokens).parse_program().map_err(|err| {
+            let diag = self.source_map.resolve_diagnostic(
+                err.code,
+                err.span,
+                &err.message,
+                err.hint.clone(),
+            );
+            let formatted = self.source_map.format_structured_diagnostic(
+                "Erro sintático",
+                err.code,
+                err.span,
+                &err.message,
+                err.hint.as_deref(),
+            );
+            LoadError {
+                message: formatted,
+                diagnostics: vec![diag],
+            }
+        })?;
 
         self.states.insert(canon_path.clone(), VisitState::Visiting);
         self.stack.push(canon_path.clone());
@@ -150,12 +256,24 @@ impl Loader {
                 TopLevelItem::Stmt(stmt) => {
                     if !is_entry {
                         let span = stmt_span(&stmt);
+                        let raw_msg = "Instruções de topo não são permitidas em arquivo importado; apenas o arquivo de entrada pode executá-las";
+                        let hint = Some(
+                            "Mova esta instrução para dentro de um bloco/fn ou para o arquivo de entrada principal."
+                                .to_string(),
+                        );
+                        let diag =
+                            self.source_map
+                                .resolve_diagnostic("E022", span, raw_msg, hint.clone());
+                        let formatted = self.source_map.format_structured_diagnostic(
+                            "Erro de importação",
+                            "E022",
+                            span,
+                            raw_msg,
+                            hint.as_deref(),
+                        );
                         return Err(LoadError {
-                            message: self.source_map.format_diagnostic(
-                                "Erro de importação",
-                                span,
-                                "Instruções de topo não são permitidas em arquivo importado; apenas o arquivo de entrada pode executá-las",
-                            ),
+                            message: formatted,
+                            diagnostics: vec![diag],
                         });
                     }
                     own_items.push(TopLevelItem::Stmt(stmt));
@@ -166,14 +284,27 @@ impl Loader {
 
         for (import_path, span) in imports {
             let candidate = parent_dir.join(&import_path);
-            let dep_canon = fs::canonicalize(&candidate).map_err(|e| LoadError {
-                message: self.source_map.format_diagnostic(
+            let dep_canon = fs::canonicalize(&candidate).map_err(|e| {
+                let raw_msg = format!(
+                    "Não foi possível localizar o arquivo importado '{import_path}': {e}"
+                );
+                let hint = Some(format!(
+                    "Verifique se o caminho relativo '{import_path}' existe em relação ao arquivo atual."
+                ));
+                let diag =
+                    self.source_map
+                        .resolve_diagnostic("E020", span, &raw_msg, hint.clone());
+                let formatted = self.source_map.format_structured_diagnostic(
                     "Erro de importação",
+                    "E020",
                     span,
-                    &format!(
-                        "Não foi possível localizar o arquivo importado '{import_path}': {e}"
-                    ),
-                ),
+                    &raw_msg,
+                    hint.as_deref(),
+                );
+                LoadError {
+                    message: formatted,
+                    diagnostics: vec![diag],
+                }
             })?;
 
             match self.states.get(&dep_canon).copied() {
@@ -191,12 +322,24 @@ impl Loader {
                         .map(|p| self.display_for_cycle(p))
                         .collect();
                     chain.push(self.display_for_cycle(&dep_canon));
+                    let raw_msg = format!("Ciclo de importação detectado: {}", chain.join(" -> "));
+                    let hint = Some(
+                        "Remova uma das dependências circulares ou extraia definições compartilhadas para um terceiro arquivo .txr."
+                            .to_string(),
+                    );
+                    let diag =
+                        self.source_map
+                            .resolve_diagnostic("E021", span, &raw_msg, hint.clone());
+                    let formatted = self.source_map.format_structured_diagnostic(
+                        "Erro de importação",
+                        "E021",
+                        span,
+                        &raw_msg,
+                        hint.as_deref(),
+                    );
                     return Err(LoadError {
-                        message: self.source_map.format_diagnostic(
-                            "Erro de importação",
-                            span,
-                            &format!("Ciclo de importação detectado: {}", chain.join(" -> ")),
-                        ),
+                        message: formatted,
+                        diagnostics: vec![diag],
                     });
                 }
                 None => {
@@ -214,8 +357,24 @@ impl Loader {
 }
 
 pub fn load_program(entry_path: &str) -> Result<(Program, SourceMap), LoadError> {
-    let canon_entry = fs::canonicalize(entry_path).map_err(|e| LoadError {
-        message: format!("Não foi possível localizar o arquivo '{entry_path}': {e}"),
+    let canon_entry = fs::canonicalize(entry_path).map_err(|e| {
+        let raw_msg = format!("Não foi possível localizar o arquivo '{entry_path}': {e}");
+        let hint = Some("Verifique se o caminho do arquivo .txr está correto.".to_string());
+        let diag = Diagnostic {
+            code: "E020".to_string(),
+            file: entry_path.to_string(),
+            line: 1,
+            column: 1,
+            message: raw_msg.clone(),
+            hint: hint.clone(),
+        };
+        LoadError {
+            message: format!(
+                "Erro de leitura [E020] em {entry_path}:1:1: {raw_msg}\n  hint: {}",
+                hint.as_deref().unwrap()
+            ),
+            diagnostics: vec![diag],
+        }
     })?;
     let entry_dir = canon_entry
         .parent()

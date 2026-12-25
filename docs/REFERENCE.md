@@ -1,6 +1,6 @@
-# Trix `v1.0.1` — Referência Rápida da Linguagem
+# Trix `v1.1.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.0.1` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.1.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -36,7 +36,7 @@ Fonte da verdade: compilador Rust `v1.0.1` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 | Fluxo / Erros | `if`, `then`, `else`, `end`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw` |
 | Lógicos / Ciclo / Literais | `or`, `and`, `not`, `load`, `kill`, `true`, `false` |
 
-> `console`, `math`, `json`, `file`, `time` e `http` são nomes de módulo (não reservados). `list` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
+> `console`, `math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo (não reservados). `list` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
 
 ---
 
@@ -185,7 +185,7 @@ fn clamp(num: x, num: lo, num: hi) -> num (
 )
 ```
 - Aceita 0+ parâmetros tipados (`fn answer() -> num ( return 42 )`) e recursão direta/indireta.
-- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`math:`/`text:`/`json:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
+- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`math:`/`text:`/`json:`/`convert:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
 - **Retorno garantido:** todo caminho deve terminar em `return <expr>` (tipo exato) ou `throw <text>`. `if`/`else if`/`else` e `try`/`catch` garantem retorno somente se todos os ramos garantirem. `while`/`for` são conservadores (não garantem retorno sozinhos).
 
 ### Condicionais (`if` / `else if` / `else` / `end`)
@@ -258,6 +258,9 @@ try (
 | `text:join(parts, sep)` | `(list<text>, text)` | `text` | Sync | Sim / Sim | Puro |
 | `json:stringify(val)` | `(T)` | `text` | Sync | Sim / Sim | Puro; escalar, `list<T>` ou `struct` |
 | `json:parse(raw)` | `(text)` | `T` (contexto) | Sync | Sim / Sim | Exige tipo esperado; `TypeError`/`SyntaxError`; ignora extras em `struct` |
+| `convert:toText(val)` | `(num\|bool\|char\|text)` | `text` | Sync | Sim / Sim | Puro (`String(val)`) |
+| `convert:toNum(val)` | `(text\|bool)` | `num` | Sync | Sim / Sim | Puro; `,` ou `.`; `true→1`/`false→0`; `Error` se vazio ou inválido |
+| `convert:toBool(val)` | `(num\|text)` | `bool` | Sync | Sim / Sim | Puro; `0→false`; `true/1/s/sim/y/yes` ou `false/0/n/nao/não/no`; `Error` se inválido |
 | `file:read(path)` | `(text)` | `text` | Async | Não / Não | UTF-8 (`node:fs/promises`); `""` em abort |
 | `file:write(path, content)` | `(text, text)` | void | Async | Não / Não | Sobrescreve UTF-8; proibido em expr |
 | `file:append(path, content)` | `(text, text)` | void | Async | Não / Não | Acrescenta UTF-8; proibido em expr |
@@ -268,7 +271,7 @@ try (
 | `http:post(url, body)` | `(text, text)` | `text` | Async | Não / Não | `text/plain; charset=utf-8`; `Error` se `!res.ok` |
 | `http:postJson(url, body)` | `(text, text)` | `text` | Async | Não / Não | `application/json`; `Error` se `!res.ok` |
 
-> Módulos `list:`, `math:`, `text:`, `json:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
+> Módulos `list:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
 
 ---
 
@@ -279,7 +282,8 @@ try (
 | `trix build <arq.txr> [saida.mjs]` | Compila (com imports) para bundle único (padrão `dist/<stem>.mjs`) |
 | `trix <arq.txr> [saida.mjs]` | Alias retrocompatível para `trix build` |
 | `trix run <arq.txr> [saida.mjs]` | Compila e executa via `node` (fallback `bun`), herdando `stdio` |
-| `trix check <arq.txr>` | Valida loader + semântica sem emitir `.mjs` (exit 0 ou diagnósticos) |
+| `trix check <arq.txr>` | Valida loader + semântica sem emitir `.mjs` (exit 0 ou diagnósticos `E0xx` + `hint`) |
+| `trix check --json <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
 | `trix fmt --check <arq.txr>` | Exit 1 se não estiver formatado (uso em CI) |
 | `trix fmt --stdin` | Lê de `stdin`, escreve formatado em `stdout`; erro vai **só** em `stderr` (exit 1) |
@@ -303,7 +307,7 @@ try (
 - **`attribute:` em parâmetro, `for`, `catch` ou alvo de `let`** é erro semântico.
 - **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.
 - **Mutadores de `list:`** não aceitam `xs` imutável nem interpolação; em `fn`, apenas `vars(...)` local.
-- **Conversão implícita não existe:** não concatene `'x' + 1` — use interpolação em `console:printLine('x' 1)`.
+- **`+` não concatena `text` e não existe conversão implícita:** `'a' + 'b'` e `'x' + 1` são erro `E031` — use interpolação em `console:printLine('a' 'b')`, `text:join(['a', 'b'], '')` ou conversões explícitas `convert:toText` / `convert:toNum` / `convert:toBool`.
 
 ---
 

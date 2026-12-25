@@ -78,23 +78,35 @@ fn collect_stmt(
     match stmt {
         Stmt::LetFormula { expr, target, span } => {
             if in_restricted_scope {
-                errors.push(SemanticError {
-                    message: format!(
-                        "Fórmula 'let (... = {})' não pode ser declarada dentro de 'if'/'else', loops ('while'/'for') ou 'try'/'catch'",
-                        target
+                errors.push(
+                    SemanticError::new(
+                        "E033",
+                        *span,
+                        format!(
+                            "Fórmula 'let (... = {})' não pode ser declarada dentro de 'if'/'else', loops ('while'/'for') ou 'try'/'catch'",
+                            target
+                        ),
+                    )
+                    .with_hint(
+                        "Declare fórmulas 'let (... = destino)' no nível superior ou diretamente no corpo de um bloco.",
                     ),
-                    span: *span,
-                });
+                );
                 return;
             }
             if deps.contains_key(target) {
-                errors.push(SemanticError {
-                    message: format!(
-                        "Variável '{}' já possui uma fórmula 'let' declarada anteriormente",
-                        target
+                errors.push(
+                    SemanticError::new(
+                        "E032",
+                        *span,
+                        format!(
+                            "Variável '{}' já possui uma fórmula 'let' declarada anteriormente",
+                            target
+                        ),
+                    )
+                    .with_hint(
+                        "Cada variável pode ser destino de no máximo uma fórmula 'let'; use outro nome ou remova a declaração duplicada.",
                     ),
-                    span: *span,
-                });
+                );
                 return;
             }
             let mut idents = HashSet::new();
@@ -204,13 +216,19 @@ fn dfs(
                         .get(node)
                         .copied()
                         .unwrap_or(Span { start: 0, end: 0 });
-                    errors.push(SemanticError {
-                        message: format!(
-                            "Ciclo detectado em fórmulas 'let': {}",
-                            cycle.join(" -> ")
+                    errors.push(
+                        SemanticError::new(
+                            "E035",
+                            span,
+                            format!(
+                                "Ciclo detectado em fórmulas 'let': {}",
+                                cycle.join(" -> ")
+                            ),
+                        )
+                        .with_hint(
+                            "Quebre a dependência circular fazendo uma das fórmulas depender de uma variável comum em vez de outro alvo 'let'.",
                         ),
-                        span,
-                    });
+                    );
                 }
                 VisitState::Visited => {}
             }

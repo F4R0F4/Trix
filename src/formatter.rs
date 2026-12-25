@@ -9,13 +9,29 @@ const INDENT_UNIT: &str = "  ";
 /// Valida a sintaxe primeiro com `Lexer` e `Parser`; em caso de erro léxico ou
 /// sintático, retorna o diagnóstico formatado sem modificar ou corromper o código.
 pub fn format_source(source: &str) -> Result<String, String> {
-    let tokens = Lexer::new(source)
-        .tokenize()
-        .map_err(|err| diagnostics::format_diagnostic("Erro léxico", source, err.span, &err.message))?;
+    let tokens = Lexer::new(source).tokenize().map_err(|err| {
+        diagnostics::format_structured_diagnostic(
+            "Erro léxico",
+            err.code,
+            None,
+            source,
+            err.span,
+            &err.message,
+            err.hint.as_deref(),
+        )
+    })?;
 
-    Parser::new(tokens)
-        .parse_program()
-        .map_err(|err| diagnostics::format_diagnostic("Erro sintático", source, err.span, &err.message))?;
+    Parser::new(tokens).parse_program().map_err(|err| {
+        diagnostics::format_structured_diagnostic(
+            "Erro sintático",
+            err.code,
+            None,
+            source,
+            err.span,
+            &err.message,
+            err.hint.as_deref(),
+        )
+    })?;
 
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.trim().is_empty() {

@@ -4,8 +4,26 @@ use crate::parser::ast::{Program, TopLevelItem, VarType};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticError {
+    pub code: &'static str,
     pub message: String,
     pub span: Span,
+    pub hint: Option<String>,
+}
+
+impl SemanticError {
+    pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            span,
+            hint: None,
+        }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,47 +69,49 @@ impl SymbolTable {
             match item {
                 TopLevelItem::StructDef(s) => {
                     if table.structs.contains_key(&s.name) {
-                        errors.push(SemanticError {
-                            message: format!("Struct '{}' já declarada", s.name),
-                            span: s.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            s.span,
+                            format!("Struct '{}' já declarada", s.name),
+                        ));
                     } else if table.vars.contains_key(&s.name) {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new(
+                            "E030",
+                            s.span,
+                            format!(
                                 "Struct '{}' colide com variável global de mesmo nome",
                                 s.name
                             ),
-                            span: s.span,
-                        });
+                        ));
                     } else if table.blocks.contains_key(&s.name) {
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Struct '{}' colide com bloco de mesmo nome",
-                                s.name
-                            ),
-                            span: s.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            s.span,
+                            format!("Struct '{}' colide com bloco de mesmo nome", s.name),
+                        ));
                     } else if table.functions.contains_key(&s.name) {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new(
+                            "E030",
+                            s.span,
+                            format!(
                                 "Struct '{}' colide com função 'fn' de mesmo nome",
                                 s.name
                             ),
-                            span: s.span,
-                        });
+                        ));
                     } else {
                         let mut fields = Vec::new();
                         let mut field_map = HashMap::new();
                         for decl in &s.fields {
                             for field_name in &decl.names {
                                 if field_map.contains_key(field_name) {
-                                    errors.push(SemanticError {
-                                        message: format!(
+                                    errors.push(SemanticError::new(
+                                        "E038",
+                                        decl.span,
+                                        format!(
                                             "Campo '{}' duplicado na struct '{}'",
                                             field_name, s.name
                                         ),
-                                        span: decl.span,
-                                    });
+                                    ));
                                 } else {
                                     fields.push((field_name.clone(), decl.var_type.clone()));
                                     field_map.insert(field_name.clone(), decl.var_type.clone());
@@ -112,37 +132,35 @@ impl SymbolTable {
                     for decl in decls {
                         for name in &decl.names {
                             if let Some(prev) = table.vars.get(name) {
-                                errors.push(SemanticError {
-                                    message: format!(
+                                errors.push(SemanticError::new(
+                                    "E030",
+                                    decl.span,
+                                    format!(
                                         "Variável '{}' já declarada anteriormente (span {:?})",
                                         name, prev.span
                                     ),
-                                    span: decl.span,
-                                });
+                                ));
                             } else if table.blocks.contains_key(name) {
-                                errors.push(SemanticError {
-                                    message: format!(
-                                        "Variável '{}' colide com bloco de mesmo nome",
-                                        name
-                                    ),
-                                    span: decl.span,
-                                });
+                                errors.push(SemanticError::new(
+                                    "E030",
+                                    decl.span,
+                                    format!("Variável '{}' colide com bloco de mesmo nome", name),
+                                ));
                             } else if table.functions.contains_key(name) {
-                                errors.push(SemanticError {
-                                    message: format!(
+                                errors.push(SemanticError::new(
+                                    "E030",
+                                    decl.span,
+                                    format!(
                                         "Variável '{}' colide com função 'fn' de mesmo nome",
                                         name
                                     ),
-                                    span: decl.span,
-                                });
+                                ));
                             } else if table.structs.contains_key(name) {
-                                errors.push(SemanticError {
-                                    message: format!(
-                                        "Variável '{}' colide com struct de mesmo nome",
-                                        name
-                                    ),
-                                    span: decl.span,
-                                });
+                                errors.push(SemanticError::new(
+                                    "E030",
+                                    decl.span,
+                                    format!("Variável '{}' colide com struct de mesmo nome", name),
+                                ));
                             } else {
                                 table.vars.insert(
                                     name.clone(),
@@ -157,34 +175,35 @@ impl SymbolTable {
                 }
                 TopLevelItem::Block(block) => {
                     if table.blocks.contains_key(&block.name) {
-                        errors.push(SemanticError {
-                            message: format!("Bloco '{}' já declarado", block.name),
-                            span: block.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            block.span,
+                            format!("Bloco '{}' já declarado", block.name),
+                        ));
                     } else if table.vars.contains_key(&block.name) {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new(
+                            "E030",
+                            block.span,
+                            format!(
                                 "Bloco '{}' colide com variável global de mesmo nome",
                                 block.name
                             ),
-                            span: block.span,
-                        });
+                        ));
                     } else if table.functions.contains_key(&block.name) {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new(
+                            "E030",
+                            block.span,
+                            format!(
                                 "Bloco '{}' colide com função 'fn' de mesmo nome",
                                 block.name
                             ),
-                            span: block.span,
-                        });
+                        ));
                     } else if table.structs.contains_key(&block.name) {
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Bloco '{}' colide com struct de mesmo nome",
-                                block.name
-                            ),
-                            span: block.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            block.span,
+                            format!("Bloco '{}' colide com struct de mesmo nome", block.name),
+                        ));
                     } else {
                         let param_types =
                             block.params.iter().map(|p| p.var_type.clone()).collect();
@@ -193,34 +212,32 @@ impl SymbolTable {
                 }
                 TopLevelItem::FnDef(f) => {
                     if table.functions.contains_key(&f.name) {
-                        errors.push(SemanticError {
-                            message: format!("Função '{}' já declarada", f.name),
-                            span: f.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            f.span,
+                            format!("Função '{}' já declarada", f.name),
+                        ));
                     } else if table.vars.contains_key(&f.name) {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new(
+                            "E030",
+                            f.span,
+                            format!(
                                 "Função '{}' colide com variável global de mesmo nome",
                                 f.name
                             ),
-                            span: f.span,
-                        });
+                        ));
                     } else if table.blocks.contains_key(&f.name) {
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Função '{}' colide com bloco de mesmo nome",
-                                f.name
-                            ),
-                            span: f.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            f.span,
+                            format!("Função '{}' colide com bloco de mesmo nome", f.name),
+                        ));
                     } else if table.structs.contains_key(&f.name) {
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Função '{}' colide com struct de mesmo nome",
-                                f.name
-                            ),
-                            span: f.span,
-                        });
+                        errors.push(SemanticError::new(
+                            "E030",
+                            f.span,
+                            format!("Função '{}' colide com struct de mesmo nome", f.name),
+                        ));
                     } else {
                         let params = f.params.iter().map(|p| p.var_type.clone()).collect();
                         table.functions.insert(
@@ -283,10 +300,11 @@ fn validate_type_exists(
     match ty {
         VarType::Struct(name) => {
             if !structs.contains_key(name) {
-                errors.push(SemanticError {
-                    message: format!("Struct '{}' não declarada", name),
+                errors.push(SemanticError::new(
+                    "E030",
                     span,
-                });
+                    format!("Struct '{}' não declarada", name),
+                ));
             }
         }
         VarType::List(inner) => validate_type_exists(inner, span, structs, errors),
@@ -331,13 +349,19 @@ fn dfs_struct(
                         let cycle_start = stack.iter().position(|s| s == next).unwrap_or(0);
                         let mut cycle = stack[cycle_start..].to_vec();
                         cycle.push(next.clone());
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Ciclo detectado em definições de 'struct': {}",
-                                cycle.join(" -> ")
+                        errors.push(
+                            SemanticError::new(
+                                "E035",
+                                info.span,
+                                format!(
+                                    "Ciclo detectado em definições de 'struct': {}",
+                                    cycle.join(" -> ")
+                                ),
+                            )
+                            .with_hint(
+                                "Remova a referência circular direta entre structs para garantir valores padrão finitos.",
                             ),
-                            span: info.span,
-                        });
+                        );
                     }
                     VisitState::Visited => {}
                 }

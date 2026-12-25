@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use trix::{codegen, formatter, loader, semantic};
+use trix::{codegen, diagnostics, formatter, loader, semantic};
 
 fn print_help() {
     println!(
@@ -14,6 +14,7 @@ Uso:
   trix <arquivo.txr> [saida.mjs]         Alias retrocompatível para 'trix build'
   trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
   trix check <arquivo.txr>               Valida sintaxe e semântica sem gerar .mjs
+  trix check --json <arquivo.txr>        Valida e emite diagnósticos em JSON determinístico
   trix fmt <arquivo.txr>                 Formata o arquivo in-place
   trix fmt --check <arquivo.txr>         Verifica formatação (exit 1 se divergir)
   trix fmt --stdin                       Lê código de stdin e escreve formatado em stdout
@@ -45,7 +46,13 @@ fn load_and_analyze(input_path: &str) -> (trix::parser::ast::Program, semantic::
         for e in errs {
             eprintln!(
                 "{}",
-                source_map.format_diagnostic("Erro semântico", e.span, &e.message)
+                source_map.format_structured_diagnostic(
+                    "Erro semântico",
+                    e.code,
+                    e.span,
+                    &e.message,
+                    e.hint.as_deref(),
+                )
             );
         }
         std::process::exit(1);
@@ -92,6 +99,85 @@ fn run_js(output_path: &str) -> i32 {
     };
 
     status.code().unwrap_or(1)
+}
+
+fn run_check_json(input_path: &str) {
+    let (program, source_map) = match loader::load_program(input_path) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            let diags = if e.diagnostics.is_empty() {
+                vec![diagnostics::Diagnostic {
+                    code: "E020".to_string(),
+                    file: input_path.to_string(),
+                    line: 1,
+                    column: 1,
+                    message: e.message.clone(),
+                    hint: None,
+                }]
+            } else {
+                e.diagnostics
+            };
+            println!(
+                "{}",
+                diagnostics::serialize_check_json(false, input_path, &diags)
+            );
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(errs) = semantic::analyze(&program) {
+        let diags: Vec<diagnostics::Diagnostic> = errs
+            .iter()
+            .map(|e| source_map.resolve_diagnostic(e.code, e.span, &e.message, e.hint.clone()))
+            .collect();
+        println!(
+            "{}",
+            diagnostics::serialize_check_json(false, input_path, &diags)
+        );
+        std::process::exit(1);
+    }
+
+    println!(
+        "{}",
+        diagnostics::serialize_check_json(true, input_path, &[])
+    );
+}
+
+fn cmd_check(args: &[String]) {
+    match args {
+        [flag, input_path] if flag == "--json" => {
+            run_check_json(input_path);
+        }
+        [input_path, flag] if flag == "--json" => {
+            run_check_json(input_path);
+        }
+        [input_path] if !input_path.starts_with('-') => {
+            let _ = load_and_analyze(input_path);
+            println!("OK: {input_path}");
+        }
+        _ => {
+            if args.iter().any(|a| a == "--json") {
+                let file = args
+                    .iter()
+                    .find(|a| a.as_str() != "--json")
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let diags = [diagnostics::Diagnostic {
+                    code: "E020".to_string(),
+                    file: file.to_string(),
+                    line: 1,
+                    column: 1,
+                    message: "Uso: trix check --json <arquivo.txr>".to_string(),
+                    hint: Some("Informe exatamente um arquivo .txr.".to_string()),
+                }];
+                println!("{}", diagnostics::serialize_check_json(false, file, &diags));
+            } else {
+                eprintln!("Uso: trix check <arquivo.txr>");
+                eprintln!("     trix check --json <arquivo.txr>");
+            }
+            std::process::exit(1);
+        }
+    }
 }
 
 fn cmd_fmt(args: &[String]) {
@@ -156,7 +242,7 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
         eprintln!("     trix run <arquivo.txr> [saida.mjs]");
-        eprintln!("     trix check <arquivo.txr>");
+        eprintln!("     trix check [--json] <arquivo.txr>");
         eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
         eprintln!("     trix --help | --version");
         std::process::exit(1);
@@ -170,12 +256,7 @@ fn main() {
             print_help();
         }
         "check" => {
-            let [input_path] = args.get(2..).unwrap_or(&[]) else {
-                eprintln!("Uso: trix check <arquivo.txr>");
-                std::process::exit(1);
-            };
-            let _ = load_and_analyze(input_path);
-            println!("OK: {input_path}");
+            cmd_check(&args[2..]);
         }
         "build" => {
             let Some(input_path) = args.get(2) else {

@@ -1,0 +1,56 @@
+<> Demo Trix v1.1.0 — Módulo puro convert: e tratamento de erros de conversão
+
+fn formatSummary(text: rawPrice, text: rawFlag) -> text (
+  vars(
+    num: price
+    bool: active
+  )
+  attribute:price = convert:toNum(rawPrice)
+  attribute:active = convert:toBool(rawFlag)
+  return text:join(['price=', convert:toText(price), ', active=', convert:toText(active)], '')
+)
+
+vars(
+  text: rawInput, label
+  num: parsedPi, fromBoolNum, badNum
+  bool: yesFlag, noFlag, zeroFlag, oneFlag, badBool
+)
+
+main(
+  let (text:join(['pi=', convert:toText(parsedPi)], '') = label)
+
+  attribute:rawInput = ' 3,14 '
+  attribute:parsedPi = convert:toNum(rawInput)
+  attribute:fromBoolNum = convert:toNum(true)
+  attribute:yesFlag = convert:toBool('sim')
+  attribute:noFlag = convert:toBool('não')
+  attribute:zeroFlag = convert:toBool(0)
+  attribute:oneFlag = convert:toBool(1)
+
+  console:printLine('1. toNum: parsedPi=' parsedPi ', fromBoolNum=' fromBoolNum)
+  console:printLine('2. toBool: yes=' yesFlag ', no=' noFlag ', zero=' zeroFlag ', one=' oneFlag)
+  console:printLine('3. fn pura: ' (formatSummary(' 19,90 ', 'sim')))
+  console:printLine('4. let reativo: ' label)
+
+  try (
+    attribute:badNum = convert:toNum('')
+  ) catch (err) (
+    console:printLine('5. toNum vazio: ' err)
+  )
+
+  try (
+    attribute:badNum = convert:toNum('abc')
+  ) catch (err) (
+    console:printLine('6. toNum invalido: ' err)
+  )
+
+  try (
+    attribute:badBool = convert:toBool('talvez')
+  ) catch (err) (
+    console:printLine('7. toBool invalido: ' err)
+  )
+
+  console:printLine('v11_demo done')
+)
+
+load:main()

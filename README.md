@@ -6,21 +6,25 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.0.1`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação em ~350 linhas).
+> **Referência rápida completa (`v1.1.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação em ~360 linhas).
 
-## Destaques da v1.0.0
+## Destaques da v1.1.0
 
-- **CLI oficial completa (`build`, `run`, `check`, `fmt`, `--version`, `--help`):**
+- **Diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos) e `trix check --json`:**
+  - Todos os erros léxicos, sintáticos, de loader e semânticos emitem código `E0xx` e dicas acionáveis (`hint:`), com suporte a `trix check --json <arquivo.txr>` (JSON estruturado puro em `stdout`, zero dependências externas) integrado à extensão VS Code `1.1.0`.
+- **Módulo puro e síncrono `convert:` (`toText`, `toNum`, `toBool`):**
+  - Conversões explícitas seguras em blocos, `fn` puras e fórmulas `let`, com validação estrita em runtime (strings vazias ou inválidas lançam `Error` capturável via `try`/`catch`).
+- **CLI oficial completa (`build`, `run`, `check`, `check --json`, `fmt`, `--version`, `--help`):**
   - `trix build <arquivo.txr> [saida.mjs]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs]`): compila projetos de arquivo único ou multi-arquivo em um único bundle `.mjs`.
   - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle com Node.js (fallback para Bun).
-  - `trix check <arquivo.txr>`: valida sintaxe e semântica multi-arquivo sem gerar `.mjs`.
+  - `trix check [--json] <arquivo.txr>`: valida sintaxe e semântica multi-arquivo sem gerar `.mjs` (texto ou JSON).
   - `trix fmt <arquivo.txr>` / `--check` / `--stdin`: formatador determinístico e idempotente que valida a sintaxe antes de formatar e preserva integralmente comentários `<>`.
 - **Extensão oficial para VS Code (`editors/vscode/`):**
-  - Realce de sintaxe (TextMate), configuração de linguagem (`<>`, `()`, `[]`, `''`), snippets, formatação via `trix fmt --stdin`, autocomplete contextual para módulos (`:`) e diagnósticos multi-arquivo via `trix check`.
+  - Realce de sintaxe (TextMate), configuração de linguagem (`<>`, `()`, `[]`, `''`), snippets, formatação via `trix fmt --stdin`, autocomplete contextual para módulos (`:`, incluindo `convert:`) e diagnósticos multi-arquivo via `trix check --json` (com `code` `E0xx`, `hint` e fallback automático para binários `< 1.1.0`).
 - **CI automatizado (`.github/workflows/ci.yml`):**
   - GitHub Actions com Rust stable + Node.js 22 rodando `RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e regressão de todos os exemplos no Node.js.
 - **Biblioteca Padrão (Stdlib) completa e tipada:**
-  - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `math:`, `text:` e `json:` (sem `any`, com validação recursiva de schema em `json:parse`).
+  - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `math:`, `text:`, `json:` (sem `any`, com validação recursiva de schema em `json:parse`) e `convert:`.
   - **Impuros** (proibidos em `fn` e `let`, com `AbortController` nas operações assíncronas): `console:`, `file:` (`node:fs/promises`), `time:` (`time:now()` síncrono e `time:sleep(ms)` cancelável) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo).
 - **Tratamento de erros (`try` / `catch` / `throw`):**
   - Captura segura e tipada (`err: text`) em blocos e funções puras `fn`, cobrindo `throw`, `RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse`, falhas de `file:` e erros HTTP 4xx/5xx, com proteção cooperativa de `AbortController`.
@@ -55,8 +59,9 @@ cargo run -- build examples/calc.txr dist/meu_calc.mjs
 # Alias retrocompatível:
 cargo run -- examples/calc.txr
 
-# Validar sem gerar .mjs
+# Validar sem gerar .mjs (texto ou JSON estruturado)
 cargo run -- check examples/v07_multi/main.txr
+cargo run -- check --json examples/v11_demo.txr
 
 # Formatar código
 cargo run -- fmt examples/calc.txr
@@ -64,6 +69,7 @@ cargo run -- fmt --check examples/calc.txr
 printf "main(\nconsole:printLine('ok')\n)\n" | cargo run -- fmt --stdin
 
 # Compilar e executar imediatamente (usa node, com fallback para bun)
+cargo run -- run examples/v11_demo.txr
 cargo run -- run examples/v09_demo.txr
 cargo run -- run examples/v08_demo.txr
 cargo run -- run examples/v07_multi/main.txr
@@ -120,12 +126,13 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.0.1`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.1.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/v11_demo.txr](./examples/v11_demo.txr) — módulo puro `convert:` (`toText`, `toNum`, `toBool`), uso em `fn` pura, fórmula `let` e captura de erros de conversão via `try`/`catch`
   - [examples/task_manager/main.txr](./examples/task_manager/main.txr) — Gerenciador de Tarefas CLI multi-arquivo (`struct`, `list<Task>`, `fn` puras, `file:` + `json:`, `try`/`catch`, `let` reativo e menu interativo)
   - [examples/v09_demo.txr](./examples/v09_demo.txr) — módulos `time:` e `http:` (`time:now`, `time:sleep`, `http:get`, `http:post`, `http:postJson` + `json:parse` em `struct` e captura de HTTP 404/500 via `try`/`catch`)
   - [examples/v08_demo.txr](./examples/v08_demo.txr) — tratamento de erros (`try`/`catch`/`throw`) capturando erro customizado em `fn`, `RangeError` de `list:`, `TypeError` de `json:parse` e falha de `file:read`

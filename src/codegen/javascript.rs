@@ -213,7 +213,8 @@ fn var_ref(name: &str, locals: &HashSet<String>) -> String {
 }
 
 fn is_sync_call(module: &str, action: &str) -> bool {
-    matches!(module, "list" | "math" | "text" | "json") || (module == "time" && action == "now")
+    matches!(module, "list" | "math" | "text" | "json" | "convert")
+        || (module == "time" && action == "now")
 }
 
 fn is_abortable_call(module: &str, action: &str) -> bool {
@@ -1149,6 +1150,31 @@ const _json = {
   parse(raw, schema) {
     const parsed = JSON.parse(raw);
     return _validateJsonSchema(parsed, schema);
+  },
+};
+
+const _convert = {
+  toText(val) { return String(val); },
+  toNum(val) {
+    if (typeof val === "boolean") return val ? 1 : 0;
+    const trimmed = String(val).trim();
+    if (trimmed.length === 0) {
+      throw new Error("convert:toNum: string vazia não é um número válido");
+    }
+    const n = Number(trimmed.replace(",", "."));
+    if (!Number.isFinite(n)) {
+      throw new Error(`convert:toNum: valor numérico inválido: "${trimmed}"`);
+    }
+    return n;
+  },
+  toBool(val) {
+    if (typeof val === "number") {
+      return !Number.isNaN(val) && val !== 0;
+    }
+    const normalized = String(val).trim().toLowerCase();
+    if (["true", "1", "s", "sim", "y", "yes"].includes(normalized)) return true;
+    if (["false", "0", "n", "nao", "não", "no"].includes(normalized)) return false;
+    throw new Error(`convert:toBool: valor booleano inválido: "${normalized}"`);
   },
 };
 

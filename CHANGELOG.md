@@ -4,6 +4,22 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.1.0] - 2026-12-25
+
+### Adicionado
+- **Diagnósticos estruturados com códigos `E0xx` e `hint:` cirúrgicos (`src/diagnostics.rs`, `src/lexer.rs`, `src/parser/parser.rs`, `src/loader.rs`, `src/semantic/*`, `src/formatter.rs`):**
+  - Códigos padronizados por fase: léxico (`E001`–`E003`), parser (`E010`–`E012`), loader (`E020`–`E022`) e semântica (`E030`–`E038`).
+  - Dicas cirúrgicas (`hint:`) para erros comuns (chaves `{}`/`:`/`;`, aspas duplas `"..."`, atribuição sem `attribute:`, literal de `struct` com `:`, `+` com `text`, divergências `num`/`text`/`bool` sugerindo `convert:*`, `vars`/`let` em escopo proibido, pureza de `fn`/`let` e ciclos).
+- **Saída JSON estruturada na CLI (`trix check --json <arquivo.txr>`):**
+  - Serialização JSON manual (zero dependências externas) em `stdout` com `{ ok, file, diagnostics: [{ code, file, line, column, message, hint }] }`, `exit 0`/`1`, sem poluir `stderr` (inclusive em `E020`).
+- **Módulo puro e síncrono `convert:` (`src/semantic/type_checker.rs`, `src/codegen/javascript.rs`):**
+  - `convert:toText(val)` (`num | bool | char | text -> text`), `convert:toNum(val)` (`text | bool -> num`, aceitando `,`/`.` e lançando `Error` em string vazia ou inválida) e `convert:toBool(val)` (`num | text -> bool`, aceitando `true/1/s/sim/y/yes` e `false/0/n/nao/não/no` e lançando `Error` em valor inválido).
+  - Permitido em blocos, funções puras `fn` e fórmulas reativas `let`; erros de runtime capturáveis via `try`/`catch`.
+- **Extensão VS Code `1.1.0` (`editors/vscode/`):**
+  - `runCheck` atualizado para `trix check --json` com preenchimento de `diag.code` (`E0xx`), `hint` e fallback automático para `parseDiagnosticsOutput` caso o binário local seja `< 1.1.0`.
+  - Autocomplete contextual para `convert:` (`toText`, `toNum`, `toBool`).
+- **Exemplo e documentação:** novo demo `examples/v11_demo.txr` e atualização de `SPEC.md`, `docs/REFERENCE.md`, `README.md` e `AI_CONTEXT.md`.
+
 ## [1.0.1] - 2026-12-25
 
 ### Adicionado

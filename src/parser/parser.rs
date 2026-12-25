@@ -3,7 +3,9 @@ use crate::parser::ast::*;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
+    pub code: &'static str,
     pub message: String,
+    pub hint: Option<String>,
     pub span: Span,
     pub line: usize,
     pub col: usize,
@@ -60,10 +62,12 @@ impl Parser {
                 })
             }
             other => Err(ParseError {
+                code: "E012",
                 message: format!(
                     "Esperado caminho em string após 'import' (encontrado {:?})",
                     other
                 ),
+                hint: None,
                 span: tok.span,
                 line: tok.line,
                 col: tok.col,
@@ -234,7 +238,9 @@ impl Parser {
                 let inner_tok = self.peek().clone();
                 if inner_tok.kind == TokenKind::List {
                     return Err(ParseError {
+                        code: "E012",
                         message: "Listas multidimensionais ('list<list<...>>') não são suportadas na Trix".to_string(),
+                        hint: None,
                         span: inner_tok.span,
                         line: inner_tok.line,
                         col: inner_tok.col,
@@ -247,7 +253,9 @@ impl Parser {
             }
             TokenKind::Ident(name) => Ok(VarType::Struct(name)),
             other => Err(ParseError {
+                code: "E012",
                 message: format!("{err_msg}: {:?}", other),
+                hint: None,
                 span: tok.span,
                 line: tok.line,
                 col: tok.col,
@@ -484,9 +492,45 @@ impl Parser {
                 })
             }
 
-            // modulo:acao(...)
+            // modulo:acao(...) ou detecção de atribuição sem 'attribute:' (E010)
             TokenKind::Ident(_) => {
+                let name_tok = self.peek().clone();
                 let module = self.expect_ident("Esperado módulo")?;
+                if self.check(&TokenKind::Assign) {
+                    let eq = self.peek();
+                    return Err(ParseError {
+                        code: "E010",
+                        message: format!(
+                            "Atribuição direta a '{module}' não é permitida sem 'attribute:'"
+                        ),
+                        hint: Some(format!(
+                            "Use 'attribute:{module} = ...' para atribuir valores em Trix."
+                        )),
+                        span: Span {
+                            start: name_tok.span.start,
+                            end: eq.span.end,
+                        },
+                        line: name_tok.line,
+                        col: name_tok.col,
+                    });
+                }
+                if let Some(eq_span) = self.find_target_assign_ahead() {
+                    return Err(ParseError {
+                        code: "E010",
+                        message: format!(
+                            "Atribuição direta a '{module}' não é permitida sem 'attribute:'"
+                        ),
+                        hint: Some(format!(
+                            "Use 'attribute:{module} = ...' para atribuir valores em Trix."
+                        )),
+                        span: Span {
+                            start: name_tok.span.start,
+                            end: eq_span.end,
+                        },
+                        line: name_tok.line,
+                        col: name_tok.col,
+                    });
+                }
                 self.expect(&TokenKind::Colon, "Esperado ':' após o módulo")?;
                 let action = self.expect_ident("Esperado ação")?;
                 let args = self.parse_call_args()?;
@@ -502,7 +546,9 @@ impl Parser {
             other => {
                 let t = self.peek();
                 Err(ParseError {
+                    code: "E012",
                     message: format!("Instrução inesperada: {:?}", other),
+                    hint: None,
                     span: t.span,
                     line: t.line,
                     col: t.col,
@@ -742,8 +788,10 @@ impl Parser {
                         if self.peek_compare_op().is_some() {
                             let t = self.peek();
                             return Err(ParseError {
+                                code: "E012",
                                 message: "Comparações encadeadas não são permitidas na Trix"
                                     .to_string(),
+                                hint: None,
                                 span: t.span,
                                 line: t.line,
                                 col: t.col,
@@ -894,7 +942,9 @@ impl Parser {
             if self.peek_compare_op().is_some() {
                 let t = self.peek();
                 return Err(ParseError {
+                    code: "E012",
                     message: "Comparações encadeadas não são permitidas na Trix".to_string(),
+                    hint: None,
                     span: t.span,
                     line: t.line,
                     col: t.col,
@@ -1069,6 +1119,38 @@ impl Parser {
                                 self.peek_at(look + 1).map(|t| &t.kind),
                                 Some(TokenKind::Assign)
                             );
+                    let is_struct_colon_lit =
+                        matches!(self.peek_at(look).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+                            && matches!(
+                                self.peek_at(look + 1).map(|t| &t.kind),
+                                Some(TokenKind::Colon)
+                            )
+                            && !(matches!(
+                                self.peek_at(look + 2).map(|t| &t.kind),
+                                Some(TokenKind::Ident(_))
+                            ) && matches!(
+                                self.peek_at(look + 3).map(|t| &t.kind),
+                                Some(TokenKind::LParen)
+                            ));
+                    if is_struct_colon_lit {
+                        let field_name = match self.peek_at(look).map(|t| &t.kind) {
+                            Some(TokenKind::Ident(f)) => f.clone(),
+                            _ => unreachable!(),
+                        };
+                        let colon_tok = self.peek_at(look + 1).unwrap().clone();
+                        return Err(ParseError {
+                            code: "E011",
+                            message: format!(
+                                "Literal de struct '{name}' usa ':' em vez de '=' no campo '{field_name}'"
+                            ),
+                            hint: Some(format!(
+                                "Literais de struct usam '=' em vez de ':': {name}({field_name} = ...)."
+                            )),
+                            span: colon_tok.span,
+                            line: colon_tok.line,
+                            col: colon_tok.col,
+                        });
+                    }
                     if is_struct_lit {
                         self.expect(&TokenKind::LParen, "Esperado '('")?;
                         self.skip_newlines();
@@ -1077,6 +1159,21 @@ impl Parser {
                             loop {
                                 let field_name = self
                                     .expect_ident("Esperado nome do campo no literal de struct")?;
+                                if self.check(&TokenKind::Colon) {
+                                    let colon_tok = self.peek().clone();
+                                    return Err(ParseError {
+                                        code: "E011",
+                                        message: format!(
+                                            "Literal de struct '{name}' usa ':' em vez de '=' no campo '{field_name}'"
+                                        ),
+                                        hint: Some(format!(
+                                            "Literais de struct usam '=' em vez de ':': {name}({field_name} = ...)."
+                                        )),
+                                        span: colon_tok.span,
+                                        line: colon_tok.line,
+                                        col: colon_tok.col,
+                                    });
+                                }
                                 self.expect(
                                     &TokenKind::Assign,
                                     "Esperado '=' após nome do campo no literal de struct",
@@ -1130,7 +1227,9 @@ impl Parser {
             }
             other => {
                 return Err(ParseError {
+                    code: "E012",
                     message: format!("Expressão inesperada: {:?}", other),
+                    hint: None,
                     span: tok.span,
                     line: tok.line,
                     col: tok.col,
@@ -1221,13 +1320,60 @@ impl Parser {
         }
     }
 
+    fn find_target_assign_ahead(&self) -> Option<Span> {
+        let mut idx = self.pos;
+        let mut saw_step = false;
+        while let Some(tok) = self.tokens.get(idx) {
+            match &tok.kind {
+                TokenKind::Dot => {
+                    if !matches!(
+                        self.tokens.get(idx + 1).map(|t| &t.kind),
+                        Some(TokenKind::Ident(_))
+                    ) {
+                        return None;
+                    }
+                    saw_step = true;
+                    idx += 2;
+                }
+                TokenKind::LBracket => {
+                    let mut depth = 1usize;
+                    idx += 1;
+                    while let Some(inner) = self.tokens.get(idx) {
+                        match &inner.kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    idx += 1;
+                                    break;
+                                }
+                            }
+                            TokenKind::Eof | TokenKind::Newline => return None,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if depth != 0 {
+                        return None;
+                    }
+                    saw_step = true;
+                }
+                TokenKind::Assign if saw_step => return Some(tok.span),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn expect(&mut self, kind: &TokenKind, msg: &str) -> Result<&Token, ParseError> {
         if self.check(kind) {
             Ok(self.advance())
         } else {
             let t = self.peek();
             Err(ParseError {
+                code: "E012",
                 message: format!("{msg} (encontrado {:?})", t.kind),
+                hint: None,
                 span: t.span,
                 line: t.line,
                 col: t.col,
@@ -1244,7 +1390,9 @@ impl Parser {
             _ => {
                 let t = self.peek();
                 Err(ParseError {
+                    code: "E012",
                     message: format!("{msg} (encontrado {:?})", t.kind),
+                    hint: None,
                     span: t.span,
                     line: t.line,
                     col: t.col,

@@ -10,6 +10,47 @@ struct LocalVarInfo {
     kind: &'static str,
 }
 
+fn conversion_hint(expected: &VarType, actual: &VarType) -> Option<&'static str> {
+    match (expected, actual) {
+        (VarType::Text, VarType::Num | VarType::Bool | VarType::Char) => {
+            Some("Use convert:toText(valor) para converter explicitamente para 'text'.")
+        }
+        (VarType::Num, VarType::Text | VarType::Bool) => {
+            Some("Use convert:toNum(valor) para converter explicitamente para 'num'.")
+        }
+        (VarType::Bool, VarType::Num | VarType::Text) => {
+            Some("Use convert:toBool(valor) para converter explicitamente para 'bool'.")
+        }
+        (VarType::Num, VarType::Char) => Some(
+            "Converta 'char' para 'text' com convert:toText(valor) e depois use convert:toNum(...).",
+        ),
+        (VarType::Bool, VarType::Char) => Some(
+            "Converta 'char' para 'text' com convert:toText(valor) e depois use convert:toBool(...).",
+        ),
+        (VarType::Char, VarType::Num | VarType::Bool) => {
+            Some("Use convert:toText(valor) se precisar representar o valor como 'text'.")
+        }
+        (VarType::Char, VarType::Text) => Some(
+            "Trix trata 'char' e 'text' como tipos distintos; declare a variável como 'text' ou leia com console:readChar()/console:readKey().",
+        ),
+        _ => None,
+    }
+}
+
+fn push_type_mismatch(
+    errors: &mut Vec<SemanticError>,
+    span: Span,
+    message: String,
+    expected: &VarType,
+    actual: &VarType,
+) {
+    let mut err = SemanticError::new("E031", span, message);
+    if let Some(hint) = conversion_hint(expected, actual) {
+        err = err.with_hint(hint);
+    }
+    errors.push(err);
+}
+
 pub fn check_program(
     program: &Program,
     symbols: &SymbolTable,
@@ -28,13 +69,10 @@ pub fn check_program(
                 for param in &f.params {
                     let collides_local = locals.contains_key(&param.name);
                     if collides_local {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E030", param.span, format!(
                                 "Parâmetro '{}' já declarado na função '{}'",
                                 param.name, f.name
-                            ),
-                            span: param.span,
-                        });
+                            )));
                     }
                     if !collides_local {
                         locals.insert(
@@ -62,13 +100,17 @@ pub fn check_program(
                     );
                 }
                 if !stmts_always_return(&f.body) {
-                    errors.push(SemanticError {
-                        message: format!(
-                            "Função '{}' deve retornar um valor do tipo {:?} em todos os caminhos de execução",
-                            f.name, f.return_type
-                        ),
-                        span: f.span,
-                    });
+                    errors.push(
+                        SemanticError::new(
+                            "E036",
+                            f.span,
+                            format!(
+                                "Função '{}' deve retornar um valor do tipo {:?} em todos os caminhos de execução",
+                                f.name, f.return_type
+                            ),
+                        )
+                        .with_hint("Adicione 'return <expr>' em todos os caminhos (inclusive após 'if' sem 'else')."),
+                    );
                 }
             }
             TopLevelItem::Block(block) => {
@@ -77,22 +119,16 @@ pub fn check_program(
                     let collides_global = symbols.vars.contains_key(&param.name);
                     let collides_local = locals.contains_key(&param.name);
                     if collides_global {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E030", param.span, format!(
                                 "Parâmetro '{}' do bloco '{}' não pode ter o mesmo nome de uma variável global",
                                 param.name, block.name
-                            ),
-                            span: param.span,
-                        });
+                            )));
                     }
                     if collides_local {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E030", param.span, format!(
                                 "Parâmetro '{}' já declarado no bloco '{}'",
                                 param.name, block.name
-                            ),
-                            span: param.span,
-                        });
+                            )));
                     }
                     if !collides_global && !collides_local {
                         locals.insert(
@@ -161,11 +197,14 @@ fn check_stmt(
     match stmt {
         Stmt::LocalVars { decls, span } => {
             if !in_block || in_nested_scope {
-                errors.push(SemanticError {
-                    message: "Bloco 'vars(...)' local só pode ser declarado diretamente no corpo de um bloco"
-                        .to_string(),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E033",
+                        *span,
+                        "Bloco 'vars(...)' local só pode ser declarado diretamente no corpo de um bloco",
+                    )
+                    .with_hint("Mova 'vars(...)' para o topo ou diretamente para o corpo do bloco/'fn', fora de 'if'/'while'/'for'/'try'/'catch'."),
+                );
                 return;
             }
 
@@ -176,22 +215,16 @@ fn check_stmt(
                     let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(name);
                     let prev_local = locals.get(name).map(|v| v.kind);
                     if collides_global {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E030", decl.span, format!(
                                 "Variável local '{}' não pode ter o mesmo nome de uma variável global",
                                 name
-                            ),
-                            span: decl.span,
-                        });
+                            )));
                     }
                     if let Some(kind) = prev_local {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E030", decl.span, format!(
                                 "Variável local '{}' já declarada como {} neste bloco",
                                 name, kind
-                            ),
-                            span: decl.span,
-                        });
+                            )));
                     }
                     if type_valid && !collides_global && prev_local.is_none() {
                         locals.insert(
@@ -214,13 +247,10 @@ fn check_stmt(
         } => {
             if let Some(info) = locals.get(target).cloned() {
                 if !info.mutable {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E032", *span, format!(
                             "Não é permitido usar 'attribute:{}' porque '{}' é {} somente-leitura",
                             target, target, info.kind
-                        ),
-                        span: *span,
-                    });
+                        )));
                     return;
                 }
                 if let Some(val_ty) = infer_expr(
@@ -235,13 +265,16 @@ fn check_stmt(
                     errors,
                 ) {
                     if val_ty != info.var_type {
-                        errors.push(SemanticError {
-                            message: format!(
+                        push_type_mismatch(
+                            errors,
+                            value.span,
+                            format!(
                                 "Tipo incompatível em 'attribute:{}': esperado {:?}, recebido {:?}",
                                 target, info.var_type, val_ty
                             ),
-                            span: value.span,
-                        });
+                            &info.var_type,
+                            &val_ty,
+                        );
                     }
                 }
                 return;
@@ -249,38 +282,40 @@ fn check_stmt(
 
             if fn_ctx.is_some() {
                 if symbols.vars.contains_key(target) {
-                    errors.push(SemanticError {
-                        message: format!(
-                            "Função pura 'fn' não pode modificar a variável global '{}'",
-                            target
-                        ),
-                        span: *span,
-                    });
+                    errors.push(
+                        SemanticError::new(
+                            "E034",
+                            *span,
+                            format!(
+                                "Função pura 'fn' não pode modificar a variável global '{}'",
+                                target
+                            ),
+                        )
+                        .with_hint("Passe o valor como parâmetro e retorne o novo resultado, ou mova a mutação para um bloco."),
+                    );
                 } else {
-                    errors.push(SemanticError {
-                        message: format!("Variável '{}' não declarada", target),
-                        span: *span,
-                    });
+                    errors.push(SemanticError::new("E030", *span, format!("Variável '{}' não declarada", target)));
                 }
                 return;
             }
 
             let Some(var) = symbols.vars.get(target) else {
-                errors.push(SemanticError {
-                    message: format!("Variável '{}' não declarada em vars(...)", target),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E030", *span, format!("Variável '{}' não declarada em vars(...)", target)));
                 return;
             };
 
             if let_targets.contains(target) {
-                errors.push(SemanticError {
-                    message: format!(
-                        "Não é permitido usar 'attribute:{}' porque '{}' é alvo de uma fórmula 'let'",
-                        target, target
-                    ),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E032",
+                        *span,
+                        format!(
+                            "Não é permitido usar 'attribute:{}' porque '{}' é alvo de uma fórmula 'let'",
+                            target, target
+                        ),
+                    )
+                    .with_hint("Alvos de 'let' são somente-leitura; atualize as variáveis das quais a fórmula depende."),
+                );
             }
 
             if let Some(val_ty) = infer_expr(
@@ -295,13 +330,16 @@ fn check_stmt(
                 errors,
             ) {
                 if val_ty != var.var_type {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        value.span,
+                        format!(
                             "Tipo incompatível em 'attribute:{}': esperado {:?}, recebido {:?}",
                             target, var.var_type, val_ty
                         ),
-                        span: value.span,
-                    });
+                        &var.var_type,
+                        &val_ty,
+                    );
                 }
             }
         }
@@ -324,13 +362,16 @@ fn check_stmt(
                 errors,
             ) {
                 if idx_ty != VarType::Num {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        index.span,
+                        format!(
                             "Índice de lista em 'attribute:{}[...]' deve ser Num, recebido {:?}",
                             target, idx_ty
                         ),
-                        span: index.span,
-                    });
+                        &VarType::Num,
+                        &idx_ty,
+                    );
                 }
             }
 
@@ -348,13 +389,10 @@ fn check_stmt(
             };
 
             let VarType::List(elem_ty) = target_ty else {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E031", *span, format!(
                         "Indexação em 'attribute:{}[...]' exige uma lista, recebido {:?}",
                         target, target_ty
-                    ),
-                    span: *span,
-                });
+                    )));
                 return;
             };
 
@@ -370,13 +408,16 @@ fn check_stmt(
                 errors,
             ) {
                 if val_ty != *elem_ty {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        value.span,
+                        format!(
                             "Tipo incompatível em 'attribute:{}[...]': esperado {:?}, recebido {:?}",
                             target, elem_ty, val_ty
                         ),
-                        span: value.span,
-                    });
+                        elem_ty.as_ref(),
+                        &val_ty,
+                    );
                 }
             }
         }
@@ -405,26 +446,20 @@ fn check_stmt(
                 match step {
                     AccessStep::Field(field) => {
                         let VarType::Struct(struct_name) = current_ty else {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E031", *span, format!(
                                     "Acesso a campo '.{}' em 'attribute:{}' exige uma struct, recebido {:?}",
                                     field, target, current_ty
-                                ),
-                                span: *span,
-                            });
+                                )));
                             return;
                         };
                         let Some(info) = symbols.structs.get(&struct_name) else {
                             return;
                         };
                         let Some(field_ty) = info.field_map.get(field) else {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E038", *span, format!(
                                     "Struct '{}' não possui o campo '{}'",
                                     struct_name, field
-                                ),
-                                span: *span,
-                            });
+                                )));
                             return;
                         };
                         current_ty = field_ty.clone();
@@ -442,23 +477,23 @@ fn check_stmt(
                             errors,
                         ) {
                             if idx_ty != VarType::Num {
-                                errors.push(SemanticError {
-                                    message: format!(
+                                push_type_mismatch(
+                                    errors,
+                                    idx_expr.span,
+                                    format!(
                                         "Índice de lista em 'attribute:{}' deve ser Num, recebido {:?}",
                                         target, idx_ty
                                     ),
-                                    span: idx_expr.span,
-                                });
+                                    &VarType::Num,
+                                    &idx_ty,
+                                );
                             }
                         }
                         let VarType::List(inner) = current_ty else {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E031", *span, format!(
                                     "Indexação em 'attribute:{}' exige uma lista, recebido {:?}",
                                     target, current_ty
-                                ),
-                                span: *span,
-                            });
+                                )));
                             return;
                         };
                         current_ty = *inner;
@@ -478,47 +513,55 @@ fn check_stmt(
                 errors,
             ) {
                 if val_ty != current_ty {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        value.span,
+                        format!(
                             "Tipo incompatível em 'attribute:{}': esperado {:?}, recebido {:?}",
                             target, current_ty, val_ty
                         ),
-                        span: value.span,
-                    });
+                        &current_ty,
+                        &val_ty,
+                    );
                 }
             }
         }
 
         Stmt::LetFormula { expr, target, span } => {
             if fn_ctx.is_some() {
-                errors.push(SemanticError {
-                    message: "Função pura 'fn' não pode declarar fórmulas 'let'".to_string(),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E034",
+                        *span,
+                        "Função pura 'fn' não pode declarar fórmulas 'let'",
+                    )
+                    .with_hint("Declare fórmulas 'let' no nível superior ou em blocos; em 'fn' use 'vars(...)' locais e 'return'."),
+                );
                 return;
             }
 
             if let Some(info) = locals.get(target) {
-                errors.push(SemanticError {
-                    message: format!(
-                        "Não é permitido usar {} '{}' como destino de uma fórmula 'let'",
-                        info.kind, target
-                    ),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E033",
+                        *span,
+                        format!(
+                            "Não é permitido usar {} '{}' como destino de uma fórmula 'let'",
+                            info.kind, target
+                        ),
+                    )
+                    .with_hint("Fórmulas 'let' só podem ter variáveis globais de 'vars(...)' como destino."),
+                );
                 return;
             }
 
             check_no_locals_in_expr(expr, locals, errors);
 
             let Some(var) = symbols.vars.get(target) else {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E030", *span, format!(
                         "Variável de destino '{}' não declarada em vars(...)",
                         target
-                    ),
-                    span: *span,
-                });
+                    )));
                 return;
             };
 
@@ -534,44 +577,45 @@ fn check_stmt(
                 errors,
             ) {
                 if expr_ty != var.var_type {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        expr.span,
+                        format!(
                             "Tipo incompatível em 'let (... = {})': esperado {:?}, recebido {:?}",
                             target, var.var_type, expr_ty
                         ),
-                        span: expr.span,
-                    });
+                        &var.var_type,
+                        &expr_ty,
+                    );
                 }
             }
         }
 
         Stmt::Load { target, args, span } => {
             if fn_ctx.is_some() {
-                errors.push(SemanticError {
-                    message: format!("Função pura 'fn' não pode usar 'load:{}'", target),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E034",
+                        *span,
+                        format!("Função pura 'fn' não pode usar 'load:{}'", target),
+                    )
+                    .with_hint("Mova 'load:' para um bloco; funções 'fn' são estritamente puras e síncronas."),
+                );
                 return;
             }
 
             let Some(param_types) = symbols.blocks.get(target) else {
-                errors.push(SemanticError {
-                    message: format!("Bloco '{}' não declarado", target),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E030", *span, format!("Bloco '{}' não declarado", target)));
                 return;
             };
 
             if args.len() != param_types.len() {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", *span, format!(
                         "Bloco '{}' espera {} argumento(s), mas recebeu {}",
                         target,
                         param_types.len(),
                         args.len()
-                    ),
-                    span: *span,
-                });
+                    )));
             }
 
             for (i, arg) in args.iter().enumerate() {
@@ -588,16 +632,19 @@ fn check_stmt(
                 ) {
                     if let Some(expected_ty) = param_types.get(i) {
                         if arg_ty != *expected_ty {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                arg.span,
+                                format!(
                                     "Tipo incompatível no argumento {} de 'load:{}': esperado {:?}, recebido {:?}",
                                     i + 1,
                                     target,
                                     expected_ty,
                                     arg_ty
                                 ),
-                                span: arg.span,
-                            });
+                                expected_ty,
+                                &arg_ty,
+                            );
                         }
                     }
                 }
@@ -606,17 +653,18 @@ fn check_stmt(
 
         Stmt::Kill { target, span } => {
             if fn_ctx.is_some() {
-                errors.push(SemanticError {
-                    message: format!("Função pura 'fn' não pode usar 'kill:{}'", target),
-                    span: *span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E034",
+                        *span,
+                        format!("Função pura 'fn' não pode usar 'kill:{}'", target),
+                    )
+                    .with_hint("Mova 'kill:' para um bloco; funções 'fn' são estritamente puras e síncronas."),
+                );
                 return;
             }
             if !symbols.blocks.contains_key(target) {
-                errors.push(SemanticError {
-                    message: format!("Bloco '{}' não declarado", target),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E030", *span, format!("Bloco '{}' não declarado", target)));
             }
         }
 
@@ -755,13 +803,16 @@ fn check_stmt(
                         errors,
                     ) {
                         if st != VarType::Num {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                start.span,
+                                format!(
                                     "Início do intervalo em 'for' deve ser Num, recebido {:?}",
                                     st
                                 ),
-                                span: start.span,
-                            });
+                                &VarType::Num,
+                                &st,
+                            );
                         }
                     }
                     if let Some(et) = infer_expr(
@@ -776,13 +827,16 @@ fn check_stmt(
                         errors,
                     ) {
                         if et != VarType::Num {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                end.span,
+                                format!(
                                     "Fim do intervalo em 'for' deve ser Num, recebido {:?}",
                                     et
                                 ),
-                                span: end.span,
-                            });
+                                &VarType::Num,
+                                &et,
+                            );
                         }
                     }
                     Some(VarType::Num)
@@ -801,13 +855,10 @@ fn check_stmt(
                     ) {
                         Some(VarType::List(inner)) => Some(*inner),
                         Some(other) => {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E031", expr.span, format!(
                                     "Iteração 'for' exige uma lista (list<T>) ou intervalo numérico, recebido {:?}",
                                     other
-                                ),
-                                span: expr.span,
-                            });
+                                )));
                             None
                         }
                         None => None,
@@ -818,22 +869,16 @@ fn check_stmt(
             let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(var);
             let prev_local = locals.get(var).map(|v| v.kind);
             if collides_global {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E030", *span, format!(
                         "Variável de iteração '{}' do 'for' não pode ter o mesmo nome de uma variável global",
                         var
-                    ),
-                    span: *span,
-                });
+                    )));
             }
             if let Some(kind) = prev_local {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E030", *span, format!(
                         "Variável de iteração '{}' do 'for' colide com {} já declarada no escopo",
                         var, kind
-                    ),
-                    span: *span,
-                });
+                    )));
             }
 
             let inserted = if !collides_global && prev_local.is_none() {
@@ -874,30 +919,21 @@ fn check_stmt(
 
         Stmt::Break { span } => {
             if loop_depth == 0 {
-                errors.push(SemanticError {
-                    message: "'break' só pode ser usado dentro de um loop ('while' ou 'for')"
-                        .to_string(),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E036", *span, "'break' só pode ser usado dentro de um loop ('while' ou 'for')"
+                        .to_string()));
             }
         }
 
         Stmt::Continue { span } => {
             if loop_depth == 0 {
-                errors.push(SemanticError {
-                    message: "'continue' só pode ser usado dentro de um loop ('while' ou 'for')"
-                        .to_string(),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E036", *span, "'continue' só pode ser usado dentro de um loop ('while' ou 'for')"
+                        .to_string()));
             }
         }
 
         Stmt::Return { value, span } => {
             let Some(expected) = fn_ctx else {
-                errors.push(SemanticError {
-                    message: "'return' só pode ser usado dentro de 'fn'".to_string(),
-                    span: *span,
-                });
+                errors.push(SemanticError::new("E036", *span, "'return' só pode ser usado dentro de 'fn'".to_string()));
                 return;
             };
             if let Some(val_ty) = infer_expr(
@@ -912,13 +948,16 @@ fn check_stmt(
                 errors,
             ) {
                 if val_ty != *expected {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        value.span,
+                        format!(
                             "Tipo de retorno incompatível: esperado {:?}, recebido {:?}",
                             expected, val_ty
                         ),
-                        span: value.span,
-                    });
+                        expected,
+                        &val_ty,
+                    );
                 }
             }
         }
@@ -936,13 +975,16 @@ fn check_stmt(
                 errors,
             ) {
                 if val_ty != VarType::Text {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        value.span,
+                        format!(
                             "'throw' exige uma expressão do tipo Text, recebido {:?}",
                             val_ty
                         ),
-                        span: value.span,
-                    });
+                        &VarType::Text,
+                        &val_ty,
+                    );
                 }
             }
         }
@@ -971,22 +1013,16 @@ fn check_stmt(
             let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(err_var);
             let prev_local = locals.get(err_var).map(|v| v.kind);
             if collides_global {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E030", *span, format!(
                         "Variável de erro '{}' do 'catch' não pode ter o mesmo nome de uma variável global",
                         err_var
-                    ),
-                    span: *span,
-                });
+                    )));
             }
             if let Some(kind) = prev_local {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E030", *span, format!(
                         "Variável de erro '{}' do 'catch' colide com {} já declarada no escopo",
                         err_var, kind
-                    ),
-                    span: *span,
-                });
+                    )));
             }
 
             let inserted = if !collides_global && prev_local.is_none() {
@@ -1055,13 +1091,17 @@ fn check_no_locals_in_expr(
     match &expr.kind {
         ExprKind::Ident(name) => {
             if let Some(info) = locals.get(name) {
-                errors.push(SemanticError {
-                    message: format!(
-                        "Fórmula 'let' não pode referenciar {} '{}' do escopo local",
-                        info.kind, name
-                    ),
-                    span: expr.span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E034",
+                        expr.span,
+                        format!(
+                            "Fórmula 'let' não pode referenciar {} '{}' do escopo local",
+                            info.kind, name
+                        ),
+                    )
+                    .with_hint("Fórmulas 'let' só podem depender de variáveis globais declaradas em 'vars(...)'."),
+                );
             }
         }
         ExprKind::Unary { expr: inner, .. } => check_no_locals_in_expr(inner, locals, errors),
@@ -1118,10 +1158,7 @@ fn validate_struct_type_exists(
             if symbols.structs.contains_key(name) {
                 true
             } else {
-                errors.push(SemanticError {
-                    message: format!("Struct '{}' não declarada", name),
-                    span,
-                });
+                errors.push(SemanticError::new("E030", span, format!("Struct '{}' não declarada", name)));
                 false
             }
         }
@@ -1158,13 +1195,10 @@ fn check_mutable_target(
 ) -> Option<VarType> {
     if let Some(info) = locals.get(target) {
         if !info.mutable {
-            errors.push(SemanticError {
-                message: format!(
+            errors.push(SemanticError::new("E032", span, format!(
                     "Não é permitido usar '{}' porque '{}' é {} somente-leitura",
                     context, target, info.kind
-                ),
-                span,
-            });
+                )));
             return None;
         }
         return Some(info.var_type.clone());
@@ -1172,38 +1206,33 @@ fn check_mutable_target(
 
     if fn_ctx.is_some() {
         if symbols.vars.contains_key(target) {
-            errors.push(SemanticError {
-                message: format!(
-                    "Função pura 'fn' não pode modificar a variável global '{}' via '{}'",
-                    target, context
-                ),
-                span,
-            });
+            errors.push(
+                SemanticError::new(
+                    "E034",
+                    span,
+                    format!(
+                        "Função pura 'fn' não pode modificar a variável global '{}' via '{}'",
+                        target, context
+                    ),
+                )
+                .with_hint("Funções 'fn' não podem mutar estado global; use uma variável local ou mova a operação para um bloco."),
+            );
         } else {
-            errors.push(SemanticError {
-                message: format!("Variável '{}' não declarada", target),
-                span,
-            });
+            errors.push(SemanticError::new("E030", span, format!("Variável '{}' não declarada", target)));
         }
         return None;
     }
 
     let Some(var) = symbols.vars.get(target) else {
-        errors.push(SemanticError {
-            message: format!("Variável '{}' não declarada em vars(...)", target),
-            span,
-        });
+        errors.push(SemanticError::new("E030", span, format!("Variável '{}' não declarada em vars(...)", target)));
         return None;
     };
 
     if let_targets.contains(target) {
-        errors.push(SemanticError {
-            message: format!(
+        errors.push(SemanticError::new("E032", span, format!(
                 "Não é permitido usar '{}' porque '{}' é alvo de uma fórmula 'let'",
                 context, target
-            ),
-            span,
-        });
+            )));
         return None;
     }
 
@@ -1233,10 +1262,13 @@ fn check_condition(
                 errors,
             ) {
                 if ty != VarType::Bool {
-                    errors.push(SemanticError {
-                        message: format!("Condição do 'if'/'while' deve ser Bool, recebido {:?}", ty),
-                        span: expr.span,
-                    });
+                    push_type_mismatch(
+                        errors,
+                        expr.span,
+                        format!("Condição do 'if'/'while' deve ser Bool, recebido {:?}", ty),
+                        &VarType::Bool,
+                        &ty,
+                    );
                 }
             }
         }
@@ -1264,26 +1296,30 @@ fn check_condition(
             );
 
             if left_ty.is_none() {
-                let message = if pure_fn && symbols.vars.contains_key(left) {
-                    format!("Função pura 'fn' não pode ler a variável global '{}'", left)
+                let err = if pure_fn && symbols.vars.contains_key(left) {
+                    SemanticError::new(
+                        "E034",
+                        *span,
+                        format!("Função pura 'fn' não pode ler a variável global '{}'", left),
+                    )
+                    .with_hint("Passe o valor como parâmetro para a função 'fn'.")
                 } else {
-                    format!("Variável '{}' não declarada", left)
+                    SemanticError::new("E030", *span, format!("Variável '{}' não declarada", left))
                 };
-                errors.push(SemanticError {
-                    message,
-                    span: *span,
-                });
+                errors.push(err);
             }
             if right_ty.is_none() {
-                let message = if pure_fn && symbols.vars.contains_key(right) {
-                    format!("Função pura 'fn' não pode ler a variável global '{}'", right)
+                let err = if pure_fn && symbols.vars.contains_key(right) {
+                    SemanticError::new(
+                        "E034",
+                        *span,
+                        format!("Função pura 'fn' não pode ler a variável global '{}'", right),
+                    )
+                    .with_hint("Passe o valor como parâmetro para a função 'fn'.")
                 } else {
-                    format!("Variável '{}' não declarada", right)
+                    SemanticError::new("E030", *span, format!("Variável '{}' não declarada", right))
                 };
-                errors.push(SemanticError {
-                    message,
-                    span: *span,
-                });
+                errors.push(err);
             }
 
             if let (Some(lt), Some(rt), Some(vt)) = (left_ty, right_ty, val_ty) {
@@ -1292,18 +1328,12 @@ fn check_condition(
                     CompareOp::Lt | CompareOp::LtEq | CompareOp::Gt | CompareOp::GtEq
                 );
                 if is_order_op && (lt != VarType::Num || rt != VarType::Num || vt != VarType::Num) {
-                    errors.push(SemanticError {
-                        message: "Operadores de ordem (<, <=, >, >=) exigem tipo Num".to_string(),
-                        span: *span,
-                    });
+                    errors.push(SemanticError::new("E031", *span, "Operadores de ordem (<, <=, >, >=) exigem tipo Num".to_string()));
                 } else if lt != vt || rt != vt {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E031", *span, format!(
                             "Comparação distribuída incompatível: {:?} e {:?} comparados com {:?}",
                             lt, rt, vt
-                        ),
-                        span: *span,
-                    });
+                        )));
                 }
             }
         }
@@ -1331,15 +1361,21 @@ fn infer_expr(
             match resolve_var_type(name, symbols, locals, pure_fn) {
                 Some(ty) => Some(ty),
                 None => {
-                    let message = if pure_fn && symbols.vars.contains_key(name) {
-                        format!("Função pura 'fn' não pode ler a variável global '{}'", name)
+                    let err = if pure_fn && symbols.vars.contains_key(name) {
+                        SemanticError::new(
+                            "E034",
+                            expr.span,
+                            format!("Função pura 'fn' não pode ler a variável global '{}'", name),
+                        )
+                        .with_hint("Passe o valor como parâmetro para a função 'fn'.")
                     } else {
-                        format!("Variável '{}' não declarada", name)
+                        SemanticError::new(
+                            "E030",
+                            expr.span,
+                            format!("Variável '{}' não declarada", name),
+                        )
                     };
-                    errors.push(SemanticError {
-                        message,
-                        span: expr.span,
-                    });
+                    errors.push(err);
                     None
                 }
             }
@@ -1349,11 +1385,14 @@ fn infer_expr(
                 if let Some(VarType::List(inner)) = expected {
                     return Some(VarType::List(inner.clone()));
                 }
-                errors.push(SemanticError {
-                    message: "Literal de lista vazio '[]' requer tipo esperado no contexto"
-                        .to_string(),
-                    span: expr.span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E038",
+                        expr.span,
+                        "Literal de lista vazio '[]' requer tipo esperado no contexto",
+                    )
+                    .with_hint("Atribua '[]' a uma variável tipada (ex.: 'list<num>') ou passe-o em um contexto com tipo esperado."),
+                );
                 return None;
             }
 
@@ -1382,24 +1421,24 @@ fn infer_expr(
                     continue;
                 };
                 if matches!(ty, VarType::List(_)) {
-                    errors.push(SemanticError {
-                        message: "Listas aninhadas (list<list<T>>) não são suportadas"
-                            .to_string(),
-                        span: elem.span,
-                    });
+                    errors.push(SemanticError::new("E038", elem.span, "Listas aninhadas (list<list<T>>) não são suportadas"
+                            .to_string()));
                     valid = false;
                     continue;
                 }
                 match &first_ty {
                     None => first_ty = Some(ty),
                     Some(ft) if *ft != ty => {
-                        errors.push(SemanticError {
-                            message: format!(
+                        push_type_mismatch(
+                            errors,
+                            elem.span,
+                            format!(
                                 "Elementos da lista devem ter o mesmo tipo: esperado {:?}, recebido {:?}",
                                 ft, ty
                             ),
-                            span: elem.span,
-                        });
+                            ft,
+                            &ty,
+                        );
                         valid = false;
                     }
                     Some(_) => {}
@@ -1436,22 +1475,22 @@ fn infer_expr(
                 errors,
             ) {
                 if idx_ty != VarType::Num {
-                    errors.push(SemanticError {
-                        message: format!(
+                    push_type_mismatch(
+                        errors,
+                        index.span,
+                        format!(
                             "Índice de lista deve ser Num, recebido {:?}",
                             idx_ty
                         ),
-                        span: index.span,
-                    });
+                        &VarType::Num,
+                        &idx_ty,
+                    );
                 }
             }
             match target_ty {
                 Some(VarType::List(inner)) => Some(*inner),
                 Some(other) => {
-                    errors.push(SemanticError {
-                        message: format!("Indexação exige uma lista, recebido {:?}", other),
-                        span: target.span,
-                    });
+                    errors.push(SemanticError::new("E031", target.span, format!("Indexação exige uma lista, recebido {:?}", other)));
                     None
                 }
                 None => None,
@@ -1473,10 +1512,13 @@ fn infer_expr(
                 errors,
             )?;
             if ty != VarType::Num {
-                errors.push(SemanticError {
-                    message: format!("Operador unário '-' exige Num, recebido {:?}", ty),
-                    span: expr.span,
-                });
+                push_type_mismatch(
+                    errors,
+                    expr.span,
+                    format!("Operador unário '-' exige Num, recebido {:?}", ty),
+                    &VarType::Num,
+                    &ty,
+                );
                 return None;
             }
             Some(VarType::Num)
@@ -1497,10 +1539,13 @@ fn infer_expr(
                 errors,
             )?;
             if ty != VarType::Bool {
-                errors.push(SemanticError {
-                    message: format!("Operador unário 'not' exige Bool, recebido {:?}", ty),
-                    span: expr.span,
-                });
+                push_type_mismatch(
+                    errors,
+                    expr.span,
+                    format!("Operador unário 'not' exige Bool, recebido {:?}", ty),
+                    &VarType::Bool,
+                    &ty,
+                );
                 return None;
             }
             Some(VarType::Bool)
@@ -1533,13 +1578,28 @@ fn infer_expr(
                     if lt == VarType::Num && rt == VarType::Num {
                         Some(VarType::Num)
                     } else {
-                        errors.push(SemanticError {
-                            message: format!(
+                        let mut err = SemanticError::new(
+                            "E031",
+                            expr.span,
+                            format!(
                                 "Operação aritmética {:?} exige Num, recebido {:?} e {:?}",
                                 op, lt, rt
                             ),
-                            span: expr.span,
-                        });
+                        );
+                        if matches!(op, BinOp::Add) && (lt == VarType::Text || rt == VarType::Text) {
+                            err = err.with_hint(
+                                "Trix não concatena 'text' com '+'; use interpolação em console:printLine('a' 'b') ou text:join(['a', 'b'], '').",
+                            );
+                        } else if lt != VarType::Num {
+                            if let Some(hint) = conversion_hint(&VarType::Num, &lt) {
+                                err = err.with_hint(hint);
+                            }
+                        } else if rt != VarType::Num {
+                            if let Some(hint) = conversion_hint(&VarType::Num, &rt) {
+                                err = err.with_hint(hint);
+                            }
+                        }
+                        errors.push(err);
                         None
                     }
                 }
@@ -1547,13 +1607,22 @@ fn infer_expr(
                     if lt == VarType::Num && rt == VarType::Num {
                         Some(VarType::Bool)
                     } else {
-                        errors.push(SemanticError {
-                            message: format!(
+                        let mut err = SemanticError::new(
+                            "E031",
+                            expr.span,
+                            format!(
                                 "Comparação {:?} exige Num, recebido {:?} e {:?}",
                                 op, lt, rt
                             ),
-                            span: expr.span,
-                        });
+                        );
+                        if let Some(hint) = if lt != VarType::Num {
+                            conversion_hint(&VarType::Num, &lt)
+                        } else {
+                            conversion_hint(&VarType::Num, &rt)
+                        } {
+                            err = err.with_hint(hint);
+                        }
+                        errors.push(err);
                         None
                     }
                 }
@@ -1561,13 +1630,18 @@ fn infer_expr(
                     if lt == rt {
                         Some(VarType::Bool)
                     } else {
-                        errors.push(SemanticError {
-                            message: format!(
+                        let mut err = SemanticError::new(
+                            "E031",
+                            expr.span,
+                            format!(
                                 "Igualdade {:?} entre tipos incompatíveis: {:?} e {:?}",
                                 op, lt, rt
                             ),
-                            span: expr.span,
-                        });
+                        );
+                        if let Some(hint) = conversion_hint(&lt, &rt).or_else(|| conversion_hint(&rt, &lt)) {
+                            err = err.with_hint(hint);
+                        }
+                        errors.push(err);
                         None
                     }
                 }
@@ -1575,13 +1649,22 @@ fn infer_expr(
                     if lt == VarType::Bool && rt == VarType::Bool {
                         Some(VarType::Bool)
                     } else {
-                        errors.push(SemanticError {
-                            message: format!(
+                        let mut err = SemanticError::new(
+                            "E031",
+                            expr.span,
+                            format!(
                                 "Operador lógico {:?} exige Bool, recebido {:?} e {:?}",
                                 op, lt, rt
                             ),
-                            span: expr.span,
-                        });
+                        );
+                        if let Some(hint) = if lt != VarType::Bool {
+                            conversion_hint(&VarType::Bool, &lt)
+                        } else {
+                            conversion_hint(&VarType::Bool, &rt)
+                        } {
+                            err = err.with_hint(hint);
+                        }
+                        errors.push(err);
                         None
                     }
                 }
@@ -1611,34 +1694,25 @@ fn infer_expr(
                 if args.is_empty() {
                     return Some(VarType::Struct(name.clone()));
                 }
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E038", expr.span, format!(
                         "Construtor da struct '{}' não aceita argumentos posicionais; use '{}(campo = valor)'",
                         name, name
-                    ),
-                    span: expr.span,
-                });
+                    )));
                 return None;
             }
 
             let Some(sig) = symbols.functions.get(name) else {
-                errors.push(SemanticError {
-                    message: format!("Função '{}' não declarada", name),
-                    span: expr.span,
-                });
+                errors.push(SemanticError::new("E030", expr.span, format!("Função '{}' não declarada", name)));
                 return None;
             };
 
             if args.len() != sig.params.len() {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", expr.span, format!(
                         "Função '{}' espera {} argumento(s), mas recebeu {}",
                         name,
                         sig.params.len(),
                         args.len()
-                    ),
-                    span: expr.span,
-                });
+                    )));
             }
 
             for (i, arg) in args.iter().enumerate() {
@@ -1655,16 +1729,19 @@ fn infer_expr(
                 ) {
                     if let Some(expected_ty) = sig.params.get(i) {
                         if arg_ty != *expected_ty {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                arg.span,
+                                format!(
                                     "Tipo incompatível no argumento {} de '{}': esperado {:?}, recebido {:?}",
                                     i + 1,
                                     name,
                                     expected_ty,
                                     arg_ty
                                 ),
-                                span: arg.span,
-                            });
+                                expected_ty,
+                                &arg_ty,
+                            );
                         }
                     }
                 }
@@ -1674,33 +1751,24 @@ fn infer_expr(
         }
         ExprKind::StructLit { name, fields } => {
             let Some(info) = symbols.structs.get(name) else {
-                errors.push(SemanticError {
-                    message: format!("Struct '{}' não declarada", name),
-                    span: expr.span,
-                });
+                errors.push(SemanticError::new("E030", expr.span, format!("Struct '{}' não declarada", name)));
                 return None;
             };
 
             let mut seen = HashSet::new();
             for (field_name, field_expr) in fields {
                 if !seen.insert(field_name.as_str()) {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E038", field_expr.span, format!(
                             "Campo '{}' duplicado na construção da struct '{}'",
                             field_name, name
-                        ),
-                        span: field_expr.span,
-                    });
+                        )));
                     continue;
                 }
                 let Some(expected_ty) = info.field_map.get(field_name) else {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E038", field_expr.span, format!(
                             "Struct '{}' não possui o campo '{}'",
                             name, field_name
-                        ),
-                        span: field_expr.span,
-                    });
+                        )));
                     continue;
                 };
                 if let Some(val_ty) = infer_expr(
@@ -1715,26 +1783,26 @@ fn infer_expr(
                     errors,
                 ) {
                     if val_ty != *expected_ty {
-                        errors.push(SemanticError {
-                            message: format!(
+                        push_type_mismatch(
+                            errors,
+                            field_expr.span,
+                            format!(
                                 "Tipo incompatível no campo '{}' de '{}': esperado {:?}, recebido {:?}",
                                 field_name, name, expected_ty, val_ty
                             ),
-                            span: field_expr.span,
-                        });
+                            expected_ty,
+                            &val_ty,
+                        );
                     }
                 }
             }
 
             for (req_field, _) in &info.fields {
                 if !seen.contains(req_field.as_str()) {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E038", expr.span, format!(
                             "Campo obrigatório '{}' ausente na construção da struct '{}'",
                             req_field, name
-                        ),
-                        span: expr.span,
-                    });
+                        )));
                 }
             }
 
@@ -1758,25 +1826,19 @@ fn infer_expr(
                     match info.field_map.get(field) {
                         Some(field_ty) => Some(field_ty.clone()),
                         None => {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E038", expr.span, format!(
                                     "Struct '{}' não possui o campo '{}'",
                                     struct_name, field
-                                ),
-                                span: expr.span,
-                            });
+                                )));
                             None
                         }
                     }
                 }
                 other => {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E031", target.span, format!(
                             "Acesso a campo '.{}' exige uma struct, recebido {:?}",
                             field, other
-                        ),
-                        span: target.span,
-                    });
+                        )));
                     None
                 }
             }
@@ -1860,6 +1922,20 @@ fn check_call(
                 errors,
             );
         }
+        "convert" => {
+            return check_convert_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
         "file" => {
             return check_file_call(
                 action,
@@ -1908,18 +1984,26 @@ fn check_call(
     }
 
     if fn_ctx.is_some() {
-        errors.push(SemanticError {
-            message: format!("Função pura 'fn' não pode chamar '{}:{}'", module, action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Função pura 'fn' não pode chamar '{}:{}'", module, action),
+            )
+            .with_hint("Funções 'fn' só podem chamar módulos puros e síncronos (list, math, text, json, convert)."),
+        );
         return None;
     }
 
     if in_let {
-        errors.push(SemanticError {
-            message: format!("Fórmula 'let' não pode chamar '{}:{}'", module, action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Fórmula 'let' não pode chamar '{}:{}'", module, action),
+            )
+            .with_hint("Fórmulas 'let' só podem chamar módulos puros e síncronos (list, math, text, json, convert)."),
+        );
         return None;
     }
 
@@ -1958,23 +2042,24 @@ fn check_call(
     }
 
     if module != "console" {
-        errors.push(SemanticError {
-            message: format!("Módulo desconhecido '{}'", module),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E037",
+                span,
+                format!("Módulo desconhecido '{}'", module),
+            )
+            .with_hint("Módulos disponíveis: console, list, math, text, json, convert, file, time, http."),
+        );
         return None;
     }
 
     match action {
         "print" | "printLine" => {
             if expect_value {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E031", span, format!(
                         "Ação 'console:{}' não retorna valor e não pode ser usada em expressão",
                         action
-                    ),
-                    span,
-                });
+                    )));
             }
             None
         }
@@ -1983,10 +2068,7 @@ fn check_call(
         "readChar" | "readKey" => Some(VarType::Char),
         "readBool" => Some(VarType::Bool),
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'console:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'console:{}'", action)));
             None
         }
     }
@@ -2002,13 +2084,17 @@ fn expect_module_expr_arg<'a>(
     match arg {
         CallArg::Expr(e) => Some(e),
         CallArg::Interpolated(_) => {
-            errors.push(SemanticError {
-                message: format!(
-                    "Ação '{}:{}' não aceita string interpolada",
-                    module, action
-                ),
-                span,
-            });
+            errors.push(
+                SemanticError::new(
+                    "E031",
+                    span,
+                    format!(
+                        "Ação '{}:{}' não aceita string interpolada",
+                        module, action
+                    ),
+                )
+                .with_hint("Passe uma única expressão ou string simples '...' sem interpolação."),
+            );
             None
         }
     }
@@ -2054,13 +2140,16 @@ fn check_typed_arg(
         errors,
     ) {
         if ty != *expected_ty {
-            errors.push(SemanticError {
-                message: format!(
+            push_type_mismatch(
+                errors,
+                expr.span,
+                format!(
                     "Tipo incompatível em {} de '{}:{}': esperado {:?}, recebido {:?}",
                     arg_label, module, action, expected_ty, ty
                 ),
-                span: expr.span,
-            });
+                expected_ty,
+                &ty,
+            );
         }
     }
 }
@@ -2081,14 +2170,11 @@ fn check_math_call(
     match action {
         "abs" | "floor" | "ceil" | "round" | "sqrt" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'math:{}' espera 1 argumento, mas recebeu {}",
                         action,
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2110,14 +2196,11 @@ fn check_math_call(
         }
         "min" | "max" | "pow" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'math:{}' espera 2 argumentos, mas recebeu {}",
                         action,
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2153,10 +2236,7 @@ fn check_math_call(
             Some(VarType::Num)
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'math:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'math:{}'", action)));
             None
         }
     }
@@ -2178,10 +2258,7 @@ fn check_text_call(
     match action {
         "len" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!("'text:len' espera 1 argumento, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'text:len' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
             check_typed_arg(
@@ -2203,14 +2280,11 @@ fn check_text_call(
         }
         "upper" | "lower" | "trim" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'text:{}' espera 1 argumento, mas recebeu {}",
                         action,
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2232,13 +2306,10 @@ fn check_text_call(
         }
         "contains" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'text:contains' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2275,13 +2346,10 @@ fn check_text_call(
         }
         "replace" => {
             if args.len() != 3 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'text:replace' espera 3 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             for (idx, label) in [
@@ -2309,13 +2377,10 @@ fn check_text_call(
         }
         "split" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'text:split' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2352,13 +2417,10 @@ fn check_text_call(
         }
         "join" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'text:join' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             let list_text_ty = VarType::List(Box::new(VarType::Text));
@@ -2395,10 +2457,7 @@ fn check_text_call(
             Some(VarType::Text)
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'text:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'text:{}'", action)));
             None
         }
     }
@@ -2421,13 +2480,10 @@ fn check_json_call(
     match action {
         "stringify" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'json:stringify' espera 1 argumento, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             if let Some(expr) = expect_module_expr_arg(&args[0], "json", action, span, errors) {
@@ -2447,13 +2503,10 @@ fn check_json_call(
         }
         "parse" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'json:parse' espera 1 argumento, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2472,20 +2525,144 @@ fn check_json_call(
                 errors,
             );
             let Some(ty) = expected else {
-                errors.push(SemanticError {
-                    message: "json:parse(...) requer tipo esperado no contexto".to_string(),
-                    span,
-                });
+                errors.push(
+                    SemanticError::new(
+                        "E038",
+                        span,
+                        "json:parse(...) requer tipo esperado no contexto",
+                    )
+                    .with_hint("Atribua json:parse(...) a uma variável tipada (ex.: 'attribute:cfg = json:parse(raw)') ou retorne-o de uma 'fn' tipada."),
+                );
                 return None;
             };
             json_parse_types.insert((span.start, span.end), ty.clone());
             Some(ty.clone())
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'json:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'json:{}'", action)));
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_convert_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    match action {
+        "toText" | "toNum" | "toBool" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'convert:{}' espera 1 argumento, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            let Some(expr) = expect_module_expr_arg(&args[0], "convert", action, span, errors)
+            else {
+                return None;
+            };
+            if let Some(ty) = infer_expr(
+                expr,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            ) {
+                match action {
+                    "toText" => {
+                        if !matches!(
+                            ty,
+                            VarType::Num | VarType::Bool | VarType::Char | VarType::Text
+                        ) {
+                            errors.push(
+                                SemanticError::new(
+                                    "E031",
+                                    expr.span,
+                                    format!(
+                                        "'convert:toText' aceita apenas Num, Bool, Char ou Text, recebido {:?}",
+                                        ty
+                                    ),
+                                )
+                                .with_hint(
+                                    "Para serializar listas ou structs como texto, use json:stringify(valor).",
+                                ),
+                            );
+                        }
+                    }
+                    "toNum" => {
+                        if !matches!(ty, VarType::Text | VarType::Bool) {
+                            let mut err = SemanticError::new(
+                                "E031",
+                                expr.span,
+                                format!(
+                                    "'convert:toNum' aceita apenas Text ou Bool, recebido {:?}",
+                                    ty
+                                ),
+                            );
+                            if ty == VarType::Char {
+                                err = err.with_hint(
+                                    "Converta 'char' para 'text' com convert:toText(valor) antes de chamar convert:toNum(...).",
+                                );
+                            }
+                            errors.push(err);
+                        }
+                    }
+                    "toBool" => {
+                        if !matches!(ty, VarType::Num | VarType::Text) {
+                            let mut err = SemanticError::new(
+                                "E031",
+                                expr.span,
+                                format!(
+                                    "'convert:toBool' aceita apenas Num ou Text, recebido {:?}",
+                                    ty
+                                ),
+                            );
+                            if ty == VarType::Char {
+                                err = err.with_hint(
+                                    "Converta 'char' para 'text' com convert:toText(valor) antes de chamar convert:toBool(...).",
+                                );
+                            }
+                            errors.push(err);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            match action {
+                "toText" => Some(VarType::Text),
+                "toNum" => Some(VarType::Num),
+                "toBool" => Some(VarType::Bool),
+                _ => unreachable!(),
+            }
+        }
+        _ => {
+            errors.push(
+                SemanticError::new(
+                    "E037",
+                    span,
+                    format!("Ação desconhecida 'convert:{}'", action),
+                )
+                .with_hint("Ações disponíveis em 'convert:': toText, toNum, toBool."),
+            );
             None
         }
     }
@@ -2506,27 +2683,32 @@ fn check_file_call(
     expect_value: bool,
 ) -> Option<VarType> {
     if fn_ctx.is_some() {
-        errors.push(SemanticError {
-            message: format!("Função pura 'fn' não pode chamar 'file:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Função pura 'fn' não pode chamar 'file:{}'", action),
+            )
+            .with_hint("Operações 'file:' são assíncronas e impuras; execute-as dentro de um bloco."),
+        );
         return None;
     }
     if in_let {
-        errors.push(SemanticError {
-            message: format!("Fórmula 'let' não pode chamar 'file:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Fórmula 'let' não pode chamar 'file:{}'", action),
+            )
+            .with_hint("Operações 'file:' são assíncronas e impuras; fórmulas 'let' devem ser puras."),
+        );
         return None;
     }
 
     match action {
         "read" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!("'file:read' espera 1 argumento, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'file:read' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
             check_typed_arg(
@@ -2548,13 +2730,10 @@ fn check_file_call(
         }
         "exists" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'file:exists' espera 1 argumento, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2576,23 +2755,17 @@ fn check_file_call(
         }
         "write" | "append" => {
             if expect_value {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E031", span, format!(
                         "Ação 'file:{}' não retorna valor e não pode ser usada em expressão",
                         action
-                    ),
-                    span,
-                });
+                    )));
             }
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'file:{}' espera 2 argumentos, mas recebeu {}",
                         action,
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2628,10 +2801,7 @@ fn check_file_call(
             None
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'file:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'file:{}'", action)));
             None
         }
     }
@@ -2652,44 +2822,43 @@ fn check_time_call(
     expect_value: bool,
 ) -> Option<VarType> {
     if fn_ctx.is_some() {
-        errors.push(SemanticError {
-            message: format!("Função pura 'fn' não pode chamar 'time:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Função pura 'fn' não pode chamar 'time:{}'", action),
+            )
+            .with_hint("Operações 'time:' são impuras; execute-as dentro de um bloco."),
+        );
         return None;
     }
     if in_let {
-        errors.push(SemanticError {
-            message: format!("Fórmula 'let' não pode chamar 'time:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Fórmula 'let' não pode chamar 'time:{}'", action),
+            )
+            .with_hint("Operações 'time:' são impuras; fórmulas 'let' devem ser puras e determinísticas."),
+        );
         return None;
     }
 
     match action {
         "now" => {
             if !args.is_empty() {
-                errors.push(SemanticError {
-                    message: format!("'time:now' espera 0 argumentos, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'time:now' espera 0 argumentos, mas recebeu {}", args.len())));
                 return None;
             }
             Some(VarType::Num)
         }
         "sleep" => {
             if expect_value {
-                errors.push(SemanticError {
-                    message: "Ação 'time:sleep' não retorna valor e não pode ser usada em expressão"
-                        .to_string(),
-                    span,
-                });
+                errors.push(SemanticError::new("E031", span, "Ação 'time:sleep' não retorna valor e não pode ser usada em expressão"
+                        .to_string()));
             }
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!("'time:sleep' espera 1 argumento, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'time:sleep' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
             check_typed_arg(
@@ -2710,10 +2879,7 @@ fn check_time_call(
             None
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'time:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'time:{}'", action)));
             None
         }
     }
@@ -2733,27 +2899,32 @@ fn check_http_call(
     errors: &mut Vec<SemanticError>,
 ) -> Option<VarType> {
     if fn_ctx.is_some() {
-        errors.push(SemanticError {
-            message: format!("Função pura 'fn' não pode chamar 'http:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Função pura 'fn' não pode chamar 'http:{}'", action),
+            )
+            .with_hint("Operações 'http:' são assíncronas e impuras; execute-as dentro de um bloco."),
+        );
         return None;
     }
     if in_let {
-        errors.push(SemanticError {
-            message: format!("Fórmula 'let' não pode chamar 'http:{}'", action),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Fórmula 'let' não pode chamar 'http:{}'", action),
+            )
+            .with_hint("Operações 'http:' são assíncronas e impuras; fórmulas 'let' devem ser puras."),
+        );
         return None;
     }
 
     match action {
         "get" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!("'http:get' espera 1 argumento, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'http:get' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
             check_typed_arg(
@@ -2775,14 +2946,11 @@ fn check_http_call(
         }
         "post" | "postJson" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'http:{}' espera 2 argumentos, mas recebeu {}",
                         action,
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_typed_arg(
@@ -2818,10 +2986,7 @@ fn check_http_call(
             Some(VarType::Text)
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'http:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'http:{}'", action)));
             None
         }
     }
@@ -2868,25 +3033,26 @@ fn check_mutable_list_arg(
     errors: &mut Vec<SemanticError>,
 ) -> Option<VarType> {
     if in_let {
-        errors.push(SemanticError {
-            message: format!(
-                "Fórmula 'let' não pode chamar operação mutadora 'list:{}'",
-                action
-            ),
-            span,
-        });
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!(
+                    "Fórmula 'let' não pode chamar operação mutadora 'list:{}'",
+                    action
+                ),
+            )
+            .with_hint("Use operações puras de 'list:' (list:len, list:slice, list:concat) dentro de 'let'."),
+        );
         return None;
     }
 
     let expr = expect_list_expr_arg(arg, action, span, errors)?;
     let Some((root_name, steps)) = extract_mutable_path(expr) else {
-        errors.push(SemanticError {
-            message: format!(
+        errors.push(SemanticError::new("E032", expr.span, format!(
                 "Ação 'list:{}' exige um caminho de lista mutável como primeiro argumento",
                 action
-            ),
-            span: expr.span,
-        });
+            )));
         return None;
     };
     let mut current_ty = check_mutable_target(
@@ -2904,24 +3070,18 @@ fn check_mutable_list_arg(
         match step {
             MutablePathStep::Field(field, step_span) => {
                 let VarType::Struct(struct_name) = current_ty else {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E031", step_span, format!(
                             "Acesso a campo '.{}' em 'list:{}' exige uma struct, recebido {:?}",
                             field, action, current_ty
-                        ),
-                        span: step_span,
-                    });
+                        )));
                     return None;
                 };
                 let info = symbols.structs.get(&struct_name)?;
                 let Some(field_ty) = info.field_map.get(field) else {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E038", step_span, format!(
                             "Struct '{}' não possui o campo '{}'",
                             struct_name, field
-                        ),
-                        span: step_span,
-                    });
+                        )));
                     return None;
                 };
                 current_ty = field_ty.clone();
@@ -2939,23 +3099,23 @@ fn check_mutable_list_arg(
                     errors,
                 ) {
                     if idx_ty != VarType::Num {
-                        errors.push(SemanticError {
-                            message: format!(
+                        push_type_mismatch(
+                            errors,
+                            idx_expr.span,
+                            format!(
                                 "Índice de lista em 'list:{}' deve ser Num, recebido {:?}",
                                 action, idx_ty
                             ),
-                            span: idx_expr.span,
-                        });
+                            &VarType::Num,
+                            &idx_ty,
+                        );
                     }
                 }
                 let VarType::List(inner) = current_ty else {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E031", step_span, format!(
                             "Indexação em 'list:{}' exige uma lista, recebido {:?}",
                             action, current_ty
-                        ),
-                        span: step_span,
-                    });
+                        )));
                     return None;
                 };
                 current_ty = *inner;
@@ -2966,13 +3126,10 @@ fn check_mutable_list_arg(
     match current_ty {
         VarType::List(inner) => Some(*inner),
         other => {
-            errors.push(SemanticError {
-                message: format!(
+            errors.push(SemanticError::new("E031", expr.span, format!(
                     "Ação 'list:{}' exige uma lista (list<T>), recebido {:?}",
                     action, other
-                ),
-                span: expr.span,
-            });
+                )));
             None
         }
     }
@@ -3001,10 +3158,7 @@ fn check_list_call(
     match action {
         "len" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!("'list:len' espera 1 argumento, mas recebeu {}", args.len()),
-                    span,
-                });
+                errors.push(SemanticError::new("E037", span, format!("'list:len' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
             let Some(expr) = expect_list_expr_arg(&args[0], action, span, errors) else {
@@ -3022,13 +3176,10 @@ fn check_list_call(
                 errors,
             ) {
                 if !matches!(ty, VarType::List(_)) {
-                    errors.push(SemanticError {
-                        message: format!(
+                    errors.push(SemanticError::new("E031", expr.span, format!(
                             "'list:len' exige uma lista (list<T>), recebido {:?}",
                             ty
-                        ),
-                        span: expr.span,
-                    });
+                        )));
                     return None;
                 }
             } else {
@@ -3038,13 +3189,10 @@ fn check_list_call(
         }
         "slice" => {
             if args.len() != 3 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:slice' espera 3 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             let mut elem_ty = None;
@@ -3063,13 +3211,10 @@ fn check_list_call(
                     match ty {
                         VarType::List(inner) => elem_ty = Some(*inner),
                         other => {
-                            errors.push(SemanticError {
-                                message: format!(
+                            errors.push(SemanticError::new("E031", xs_expr.span, format!(
                                     "'list:slice' exige uma lista (list<T>) como primeiro argumento, recebido {:?}",
                                     other
-                                ),
-                                span: xs_expr.span,
-                            });
+                                )));
                         }
                     }
                 }
@@ -3088,13 +3233,16 @@ fn check_list_call(
                         errors,
                     ) {
                         if ty != VarType::Num {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                bound_expr.span,
+                                format!(
                                     "Índice de {} em 'list:slice' deve ser Num, recebido {:?}",
                                     label, ty
                                 ),
-                                span: bound_expr.span,
-                            });
+                                &VarType::Num,
+                                &ty,
+                            );
                         }
                     }
                 }
@@ -3103,13 +3251,10 @@ fn check_list_call(
         }
         "concat" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:concat' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             let a_ty = if let Some(a_expr) = expect_list_expr_arg(&args[0], action, span, errors) {
@@ -3126,13 +3271,10 @@ fn check_list_call(
                 ) {
                     Some(VarType::List(inner)) => Some((VarType::List(inner), a_expr.span)),
                     Some(other) => {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E031", a_expr.span, format!(
                                 "'list:concat' exige listas (list<T>), recebido {:?} no primeiro argumento",
                                 other
-                            ),
-                            span: a_expr.span,
-                        });
+                            )));
                         None
                     }
                     None => None,
@@ -3156,13 +3298,10 @@ fn check_list_call(
                 ) {
                     Some(VarType::List(inner)) => Some((VarType::List(inner), b_expr.span)),
                     Some(other) => {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E031", b_expr.span, format!(
                                 "'list:concat' exige listas (list<T>), recebido {:?} no segundo argumento",
                                 other
-                            ),
-                            span: b_expr.span,
-                        });
+                            )));
                         None
                     }
                     None => None,
@@ -3174,13 +3313,10 @@ fn check_list_call(
             match (a_ty, b_ty) {
                 (Some((ta, _)), Some((tb, b_span))) => {
                     if ta != tb {
-                        errors.push(SemanticError {
-                            message: format!(
+                        errors.push(SemanticError::new("E031", b_span, format!(
                                 "'list:concat' exige listas do mesmo tipo: {:?} e {:?}",
                                 ta, tb
-                            ),
-                            span: b_span,
-                        });
+                            )));
                         None
                     } else {
                         Some(ta)
@@ -3191,20 +3327,14 @@ fn check_list_call(
         }
         "push" => {
             if expect_value {
-                errors.push(SemanticError {
-                    message: "Ação 'list:push' não retorna valor e não pode ser usada em expressão"
-                        .to_string(),
-                    span,
-                });
+                errors.push(SemanticError::new("E031", span, "Ação 'list:push' não retorna valor e não pode ser usada em expressão"
+                        .to_string()));
             }
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:push' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             let elem_ty = check_mutable_list_arg(
@@ -3233,13 +3363,16 @@ fn check_list_call(
                 ) {
                     if let Some(expected_elem) = &elem_ty {
                         if val_ty != *expected_elem {
-                            errors.push(SemanticError {
-                                message: format!(
+                            push_type_mismatch(
+                                errors,
+                                val_expr.span,
+                                format!(
                                     "Tipo incompatível em 'list:push': esperado {:?}, recebido {:?}",
                                     expected_elem, val_ty
                                 ),
-                                span: val_expr.span,
-                            });
+                                expected_elem,
+                                &val_ty,
+                            );
                         }
                     }
                 }
@@ -3248,20 +3381,14 @@ fn check_list_call(
         }
         "clear" => {
             if expect_value {
-                errors.push(SemanticError {
-                    message: "Ação 'list:clear' não retorna valor e não pode ser usada em expressão"
-                        .to_string(),
-                    span,
-                });
+                errors.push(SemanticError::new("E031", span, "Ação 'list:clear' não retorna valor e não pode ser usada em expressão"
+                        .to_string()));
             }
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:clear' espera 1 argumento, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_mutable_list_arg(
@@ -3280,13 +3407,10 @@ fn check_list_call(
         }
         "pop" => {
             if args.len() != 1 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:pop' espera 1 argumento, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             check_mutable_list_arg(
@@ -3304,13 +3428,10 @@ fn check_list_call(
         }
         "removeAt" => {
             if args.len() != 2 {
-                errors.push(SemanticError {
-                    message: format!(
+                errors.push(SemanticError::new("E037", span, format!(
                         "'list:removeAt' espera 2 argumentos, mas recebeu {}",
                         args.len()
-                    ),
-                    span,
-                });
+                    )));
                 return None;
             }
             let elem_ty = check_mutable_list_arg(
@@ -3343,10 +3464,7 @@ fn check_list_call(
             elem_ty
         }
         _ => {
-            errors.push(SemanticError {
-                message: format!("Ação desconhecida 'list:{}'", action),
-                span,
-            });
+            errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'list:{}'", action)));
             None
         }
     }

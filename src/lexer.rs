@@ -85,7 +85,9 @@ pub struct Token {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LexError {
+    pub code: &'static str,
     pub message: String,
+    pub hint: Option<String>,
     pub span: Span,
     pub line: usize,
     pub col: usize,
@@ -187,7 +189,12 @@ impl<'a> Lexer<'a> {
                         tokens.push(self.make_token(TokenKind::NotEq, start, line, col));
                     } else {
                         return Err(LexError {
+                            code: "E001",
                             message: "Caractere inesperado '!' (esperado '!=')".to_string(),
+                            hint: Some(
+                                "Use '!=' para comparação de diferença ou 'not' para negação lógica."
+                                    .to_string(),
+                            ),
                             span: self.make_span(start, self.pos),
                             line,
                             col,
@@ -259,6 +266,19 @@ impl<'a> Lexer<'a> {
                     }
                 }
 
+                // Aspas duplas não suportadas em Trix
+                '"' => {
+                    self.advance();
+                    return Err(LexError {
+                        code: "E002",
+                        message: "Aspas duplas '\"' não são suportadas em Trix".to_string(),
+                        hint: Some("Use aspas simples '...' para strings em Trix.".to_string()),
+                        span: self.make_span(start, self.pos),
+                        line,
+                        col,
+                    });
+                }
+
                 // Strings com aspas simples '...'
                 '\'' => {
                     let s = self.read_string(start, line, col)?;
@@ -313,8 +333,21 @@ impl<'a> Lexer<'a> {
 
                 other => {
                     self.advance();
+                    let hint = match other {
+                        '{' | '}' => Some(
+                            "Trix usa parênteses '(...)' em vez de chaves '{}' para delimitar blocos."
+                                .to_string(),
+                        ),
+                        ';' => Some(
+                            "Trix não usa ';'; separe instruções com quebra de linha ou '|'."
+                                .to_string(),
+                        ),
+                        _ => None,
+                    };
                     return Err(LexError {
+                        code: "E001",
                         message: format!("Caractere inválido: '{other}'"),
+                        hint,
                         span: self.make_span(start, self.pos),
                         line,
                         col,
@@ -383,8 +416,10 @@ impl<'a> Lexer<'a> {
         while let Some(ch) = self.peek() {
             if ch == '\n' {
                 return Err(LexError {
+                    code: "E003",
                     message: "Quebra de linha literal não permitida em string (use '\\n')"
                         .to_string(),
+                    hint: Some("Feche a string com ' antes da quebra de linha ou use '\\n'.".to_string()),
                     span: self.make_span(start, self.pos),
                     line: self.line,
                     col: self.col,
@@ -405,7 +440,9 @@ impl<'a> Lexer<'a> {
                     Some('\\') => out.push('\\'),
                     Some(other) => {
                         return Err(LexError {
+                            code: "E001",
                             message: format!("Escape desconhecido: '\\{other}'"),
+                            hint: None,
                             span: self.make_span(esc_start, self.pos),
                             line: esc_line,
                             col: esc_col,
@@ -413,7 +450,9 @@ impl<'a> Lexer<'a> {
                     }
                     None => {
                         return Err(LexError {
+                            code: "E003",
                             message: "Escape incompleto no fim da string".to_string(),
+                            hint: Some("Feche a string com ' (aspas simples).".to_string()),
                             span: self.make_span(esc_start, self.pos),
                             line: esc_line,
                             col: esc_col,
@@ -425,10 +464,12 @@ impl<'a> Lexer<'a> {
         }
 
         Err(LexError {
+            code: "E003",
             message: format!(
                 "String não fechada (aberta em {}:{}, EOF em {}:{})",
                 start_line, start_col, self.line, self.col
             ),
+            hint: Some("Feche a string com ' (aspas simples).".to_string()),
             span: self.make_span(start, self.pos),
             line: start_line,
             col: start_col,
@@ -455,8 +496,10 @@ impl<'a> Lexer<'a> {
                 if !matches!(self.peek_next(), Some(d) if d.is_ascii_digit()) {
                     self.advance();
                     return Err(LexError {
+                        code: "E001",
                         message: "Número decimal incompleto (esperado dígito após '.')"
                             .to_string(),
+                        hint: None,
                         span: self.make_span(start, self.pos),
                         line: start_line,
                         col: start_col,
@@ -472,7 +515,9 @@ impl<'a> Lexer<'a> {
                 // Rejeita múltiplos pontos decimais tipo "12.34.56"
                 self.advance();
                 return Err(LexError {
+                    code: "E001",
                     message: "Número inválido: múltiplos pontos decimais".to_string(),
+                    hint: None,
                     span: self.make_span(start, self.pos),
                     line: start_line,
                     col: start_col,
@@ -484,7 +529,9 @@ impl<'a> Lexer<'a> {
 
         let raw = &self.source[start..self.pos];
         raw.parse::<f64>().map_err(|_| LexError {
+            code: "E001",
             message: format!("Número inválido: '{raw}'"),
+            hint: None,
             span: self.make_span(start, self.pos),
             line: start_line,
             col: start_col,
@@ -554,10 +601,35 @@ mod tests {
 
     #[test]
     fn errors_on_bad_input() {
-        assert!(Lexer::new("@").tokenize().is_err());
-        assert!(Lexer::new("'Hello").tokenize().is_err());
-        assert!(Lexer::new("'Hello\\q'").tokenize().is_err());
-        assert!(Lexer::new("'Hello\nWorld'").tokenize().is_err());
+        let e_at = Lexer::new("@").tokenize().unwrap_err();
+        assert_eq!(e_at.code, "E001");
+        assert!(e_at.hint.is_none());
+
+        let e_brace = Lexer::new("{").tokenize().unwrap_err();
+        assert_eq!(e_brace.code, "E001");
+        assert!(e_brace.hint.as_deref().unwrap().contains("(...)"));
+
+        let e_rbrace = Lexer::new("}").tokenize().unwrap_err();
+        assert_eq!(e_rbrace.code, "E001");
+        assert!(e_rbrace.hint.as_deref().unwrap().contains("(...)"));
+
+        let e_semi = Lexer::new(";").tokenize().unwrap_err();
+        assert_eq!(e_semi.code, "E001");
+        assert!(e_semi.hint.as_deref().unwrap().contains("|"));
+
+        let e_dquote = Lexer::new("\"hi\"").tokenize().unwrap_err();
+        assert_eq!(e_dquote.code, "E002");
+        assert!(e_dquote.hint.as_deref().unwrap().contains("'...'"));
+
+        let e_unclosed = Lexer::new("'Hello").tokenize().unwrap_err();
+        assert_eq!(e_unclosed.code, "E003");
+        assert!(e_unclosed.hint.as_deref().unwrap().contains("'"));
+
+        assert_eq!(Lexer::new("'Hello\\q'").tokenize().unwrap_err().code, "E001");
+        assert_eq!(
+            Lexer::new("'Hello\nWorld'").tokenize().unwrap_err().code,
+            "E003"
+        );
     }
 
     #[test]

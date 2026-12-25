@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.0.1`)
+# Trix Language Specification (`v1.1.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -521,9 +521,9 @@ async function readKey(prompt = "", signal = null) {
 }
 ```
 
-### 6.1 Biblioteca Padrão (Stdlib): `math:`, `text:`, `json:`, `file:`, `time:` e `http:` (`v0.6`–`v0.9`)
+### 6.1 Biblioteca Padrão (Stdlib): `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` (`v0.6`–`v1.1`)
 
-Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`math:`**, **`text:`** e **`json:`** são **síncronos e puros** (sem `await`, permitidos em blocos, `fn` e `let`). Os módulos **`file:`**, **`time:`** e **`http:`** são **impuros** (proibidos em `fn` e `let`); com exceção de `time:now()` (síncrono), todos os demais usam `await` e `AbortController` (`_ctrl.signal`) em blocos.
+Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`math:`**, **`text:`**, **`json:`** e **`convert:`** são **síncronos e puros** (sem `await`, permitidos em blocos, `fn` e `let`). Os módulos **`file:`**, **`time:`** e **`http:`** são **impuros** (proibidos em `fn` e `let`); com exceção de `time:now()` (síncrono), todos os demais usam `await` e `AbortController` (`_ctrl.signal`) em blocos.
 
 #### `math:` (síncrono e puro)
 | Comando Trix | Assinatura | Comportamento |
@@ -561,6 +561,15 @@ Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`ma
   - Exige um tipo esperado `T` no contexto (`attribute:`, `return`, `let`, argumento de `fn`/`load:`). Fora de contexto tipado, gera erro semântico em tempo de compilação (não existe tipo `any` solto).
   - O compilador gera `_json.parse(raw, <schema>)` usando a estrutura estática de `T` (escalares, `list<T>` e campos de `struct` recursivamente). Em runtime, valida o resultado de `JSON.parse(raw)` contra `<schema>` e lança `TypeError` se não corresponder a `T` (ou `SyntaxError` se o JSON for inválido).
   - Para `struct`, `json:parse` valida todos os campos obrigatórios e ignora campos extras presentes no JSON.
+
+#### `convert:` (síncrono e puro — permitido em blocos, `fn` e `let`) (`v1.1.0`)
+Conversões explícitas e seguras entre tipos primitivos (sem conversões implícitas silenciosas). Argumentos interpolados são rejeitados em tempo de compilação.
+
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `convert:toText(val)` | `(num \| bool \| char \| text) -> text` | Converte para `text` via `String(val)` |
+| `convert:toNum(val)` | `(text \| bool) -> num` | `bool`: `true -> 1`, `false -> 0`. `text`: aplica `trim()`, aceita `.` ou `,` como separador decimal e lança `Error` se vazio ou `NaN` (capturável via `try`/`catch`) |
+| `convert:toBool(val)` | `(num \| text) -> bool` | `num`: `0` ou `NaN -> false`, demais `-> true`. `text`: `trim()` case-insensitive aceitando `true`/`1`/`s`/`sim`/`y`/`yes` e `false`/`0`/`n`/`nao`/`não`/`no`; lança `Error` em valor inválido (capturável via `try`/`catch`) |
 
 #### `file:` (assíncrono e impuro — proibido em `fn` e `let`)
 Usa `node:fs/promises` com `await`, propagação de `_ctrl.signal` (`AbortController`) e checagem cooperativa `if (_ctrl.signal.aborted) return;` em blocos:
@@ -672,19 +681,21 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.0.0`)
+## 8. Convenções para o Compilador (`v1.1.0`)
 
-- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v1.0.0 (planejado para `v1.1+`):** LSP completo (`tower-lsp`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
+- **Fora de escopo na v1.1.0 (planejado para `v1.2+`):** LSP completo (`tower-lsp`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
 
-## 9. CLI Oficial e Formatador (`v1.0.0`)
+## 9. CLI Oficial, Formatador e Diagnósticos (`v1.1.0`)
 
 ### 9.1 Comandos da CLI
 - `trix build <arquivo.txr> [saida.mjs]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs`.
 - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
-- `trix check <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou imprimindo diagnósticos multi-arquivo (`arquivo:linha:coluna` + `^~~~`).
+- `trix check <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou imprimindo diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`).
+- `trix check --json <arquivo.txr>`: executa `loader` + `semantic` e escreve JSON determinístico em `stdout` (serialização manual em Rust, sem `serde`):
+  `{ "ok": bool, "file": "...", "diagnostics": [{ "code": "E0xx", "file": "...", "line": 1, "column": 1, "message": "...", "hint": "..." | null }] }`, retornando `exit 0` quando `ok: true` e `exit 1` quando `ok: false`.
 - `trix fmt <arquivo.txr>`: formata o arquivo in-place.
 - `trix fmt --check <arquivo.txr>`: verifica se o arquivo já está formatado; retorna `exit 1` se divergir (uso em CI).
 - `trix fmt --stdin`: lê código de `stdin` e escreve o código formatado em `stdout` (uso por editores como o VS Code sem gravar em disco).
@@ -699,3 +710,30 @@ load:main()
   - **Preservação integral de comentários `<>`** (tanto linhas de comentário inteiras quanto comentários inline no fim da linha).
   - Colapsa múltiplas linhas em branco consecutivas para no máximo **1 linha em branco**.
   - Garante exatamente uma quebra de linha final `\n` e **idempotência** (`fmt(fmt(src)) == fmt(src)`).
+
+### 9.3 Diagnósticos Estruturados (`E0xx` + `hint:`) (`v1.1.0`)
+Cada erro emitido pelo compilador carrega `code` (`E0xx`), `file`, `line`, `column`, `message` e `hint: Option<String>`.
+
+#### Faixas de código por fase
+| Faixa | Fase | Exemplos |
+| --- | --- | --- |
+| `E001`–`E003` | Léxico | Caractere inválido / `{}` / `;`, aspas duplas `"..."`, string não fechada |
+| `E010`–`E012` | Parser | Atribuição sem `attribute:`, literal de `struct` usando `:` em vez de `=`, token/estrutura inesperada |
+| `E020`–`E022` | Loader (`import`) | Arquivo não encontrado / erro de leitura, ciclo de `import`, instrução executável no topo de módulo importado |
+| `E030`–`E038` | Semântica | `E030` símbolo não declarado / shadowing / duplicado; `E031` tipo incompatível (incl. `+` com `text`); `E032` imutabilidade (parâmetro, `for`, `catch`, alvo de `let`); `E033` `vars`/`let` em escopo proibido (`if`/`while`/`for`/`try`/`catch`); `E034` pureza de `fn` / `let` (global, I/O ou ação assíncrona); `E035` ciclo em `let` ou `struct`; `E036` retorno ausente / `return` ou `break`/`continue` fora de contexto; `E037` aridade ou módulo/ação desconhecido; `E038` `struct` ou lista inválida (campo ausente/duplicado, `[]`/`json:parse` sem contexto tipado) |
+
+#### Formato no terminal
+```text
+Erro semantico [E031] em app.txr:4:15: operador '+' aceita apenas 'num', mas recebeu 'text'
+  attribute:msg = 'a' + 'b'
+                  ^~~~~~~~~
+  hint: Trix não concatena 'text' com '+'; use interpolação em console:printLine('a' 'b') ou text:join(['a', 'b'], '').
+```
+
+#### Sugestões cirúrgicas (`hint:`) obrigatórias
+- Atribuição sem `attribute:` (`x = 5` → sugerir `attribute:x = 5`).
+- Literal de `struct` com `:` em vez de `=` (`User(name: 'Ana')` → sugerir `User(name = 'Ana')`).
+- Uso de `+` com `text` (avisar que `+` é exclusivo de `num` e sugerir interpolação em `console:printLine` ou `text:join`).
+- Divergência entre `num`, `text`, `char` e `bool` (sugerir `convert:toText`, `convert:toNum` ou `convert:toBool`).
+- Uso de globais ou I/O em `fn` pura ou fórmula `let`, e `vars(...)`/`let` dentro de `if`/`while`/`for`/`try`/`catch`.
+- Uso de aspas duplas `"..."`, chaves `{}` ou ponto e vírgula `;` (sugerir `'...'` e `(...)`).

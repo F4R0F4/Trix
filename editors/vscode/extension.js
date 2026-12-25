@@ -209,6 +209,26 @@ const STDLIB_COMPLETIONS = {
       doc: "Desserializa JSON validando o schema do tipo esperado `T` no contexto. (Síncrono e puro.)",
     },
   ],
+  convert: [
+    {
+      label: "toText",
+      insert: "toText(${1:val})",
+      detail: "(num | bool | char | text) -> text",
+      doc: "Converte `num`, `bool`, `char` ou `text` explicitamente para `text`. (Síncrono e puro.)",
+    },
+    {
+      label: "toNum",
+      insert: "toNum(${1:val})",
+      detail: "(text | bool) -> num",
+      doc: "Converte `text` (aceita `,` ou `.`; lança `Error` se vazio ou inválido) ou `bool` (`true -> 1`, `false -> 0`) para `num`. (Síncrono e puro.)",
+    },
+    {
+      label: "toBool",
+      insert: "toBool(${1:val})",
+      detail: "(num | text) -> bool",
+      doc: "Converte `num` (`0 -> false`, demais finitos -> `true`) ou `text` (`true/1/s/sim/y/yes` ou `false/0/n/nao/não/no`; lança `Error` se inválido) para `bool`. (Síncrono e puro.)",
+    },
+  ],
   file: [
     {
       label: "read",
@@ -442,19 +462,69 @@ function activate(context) {
     const entryFsPath = path.normalize(document.uri.fsPath);
     const cwd = path.dirname(entryFsPath);
 
-    execFile(exe, ["check", entryFsPath], { cwd, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
+    execFile(exe, ["check", "--json", entryFsPath], { cwd, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
       if (err && err.code === "ENOENT") {
         clearEntryDiagnostics(entryFsPath);
         return;
       }
 
-      if (!err) {
-        clearEntryDiagnostics(entryFsPath);
-        return;
+      let payload = null;
+      if (typeof stdout === "string" && stdout.trim().length > 0) {
+        try {
+          const candidate = JSON.parse(stdout);
+          if (
+            candidate &&
+            typeof candidate === "object" &&
+            typeof candidate.ok === "boolean" &&
+            Array.isArray(candidate.diagnostics)
+          ) {
+            payload = candidate;
+          }
+        } catch {
+          payload = null;
+        }
       }
 
-      const output = [stderr, stdout].filter(Boolean).join("\n").trim();
-      const parsed = parseDiagnosticsOutput(output, entryFsPath);
+      let parsed;
+      if (payload !== null) {
+        if (payload.ok === true) {
+          clearEntryDiagnostics(entryFsPath);
+          return;
+        }
+        parsed = new Map();
+        for (const d of payload.diagnostics) {
+          const rawFile = typeof d.file === "string" && d.file.length > 0 ? d.file : entryFsPath;
+          const resolved = path.isAbsolute(rawFile)
+            ? path.normalize(rawFile)
+            : path.resolve(cwd, rawFile);
+          const lineNum = Math.max(0, (Number(d.line) || 1) - 1);
+          const colNum = Math.max(0, (Number(d.column) || 1) - 1);
+          const range = new vscode.Range(
+            new vscode.Position(lineNum, colNum),
+            new vscode.Position(lineNum, colNum + 1)
+          );
+          const message =
+            typeof d.hint === "string" && d.hint.length > 0
+              ? `${d.message}\nhint: ${d.hint}`
+              : String(d.message || "Erro de compilação");
+          const diag = new vscode.Diagnostic(range, message, vscode.DiagnosticSeverity.Error);
+          if (typeof d.code === "string" && d.code.length > 0) {
+            diag.code = d.code;
+          }
+          diag.source = "trix";
+          if (!parsed.has(resolved)) {
+            parsed.set(resolved, []);
+          }
+          parsed.get(resolved).push(diag);
+        }
+      } else {
+        if (!err) {
+          clearEntryDiagnostics(entryFsPath);
+          return;
+        }
+        const output = [stderr, stdout].filter(Boolean).join("\n").trim();
+        parsed = parseDiagnosticsOutput(output, entryFsPath);
+      }
 
       const prevFiles = trackedByEntry.get(entryFsPath) || new Set();
       const nextFiles = new Set();
