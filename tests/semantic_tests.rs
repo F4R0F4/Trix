@@ -1686,3 +1686,104 @@ fn halfCatch(num: x) -> num (
 "#;
     assert!(analyze_src(only_catch_returns).is_err());
 }
+
+#[test]
+fn accepts_valid_v09_time_and_http_in_blocks() {
+    let src = r#"
+struct ApiReply(
+  bool: ok
+  text: echo
+)
+
+main(
+  vars(
+    num: t0, elapsed
+    text: baseUrl, body, postRes
+    ApiReply: reply
+  )
+
+  attribute:baseUrl = 'http://127.0.0.1:8080'
+  attribute:t0 = time:now()
+  time:sleep(10)
+  attribute:elapsed = time:now() - t0
+
+  try (
+    attribute:body = http:get(baseUrl)
+    attribute:postRes = http:post(baseUrl, 'hello')
+    attribute:reply = json:parse(http:postJson(baseUrl, '{"ping":true}'))
+    console:printLine(body ' ' postRes ' ' (reply.echo) ' ' elapsed)
+  ) catch (err) (
+    console:printLine('http err: ' err)
+  )
+)
+
+load:main()
+"#;
+    let ctx = analyze_src(src).expect("time: e http: válidos em blocos devem passar");
+    assert_eq!(ctx.json_parse_types.len(), 1);
+}
+
+#[test]
+fn rejects_invalid_v09_time_and_http() {
+    // time: e http: dentro de fn (impuros)
+    assert!(analyze_src("fn bad() -> num (\n  return time:now()\n)").is_err());
+    assert!(analyze_src("fn bad() -> num (\n  time:sleep(10)\n  return 0\n)").is_err());
+    assert!(analyze_src("fn bad() -> text (\n  return http:get('http://127.0.0.1')\n)").is_err());
+    assert!(analyze_src(
+        "fn bad() -> text (\n  return http:post('http://127.0.0.1', 'a')\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "fn bad() -> text (\n  return http:postJson('http://127.0.0.1', '{}')\n)"
+    )
+    .is_err());
+
+    // time: e http: dentro de let (impuros)
+    assert!(analyze_src("vars(\n  num: t\n)\nmain(\n  let (time:now() = t)\n)").is_err());
+    assert!(analyze_src("vars(\n  num: t\n)\nmain(\n  let (time:sleep(10) = t)\n)").is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  let (http:get('http://127.0.0.1') = r)\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  let (http:post('http://127.0.0.1', 'x') = r)\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  let (http:postJson('http://127.0.0.1', '{}') = r)\n)"
+    )
+    .is_err());
+
+    // time:sleep(10) em posição de expressão (void)
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = time:sleep(10)\n)").is_err());
+
+    // Tipos e aridade inválidos em time:
+    assert!(analyze_src("vars(\n  num: n\n)\nmain(\n  attribute:n = time:now(1)\n)").is_err());
+    assert!(analyze_src("main(\n  time:sleep()\n)").is_err());
+    assert!(analyze_src("main(\n  time:sleep('10')\n)").is_err());
+    assert!(analyze_src("main(\n  time:sleep(10, 20)\n)").is_err());
+
+    // Tipos e aridade inválidos em http:
+    assert!(analyze_src("vars(\n  text: r\n)\nmain(\n  attribute:r = http:get()\n)").is_err());
+    assert!(analyze_src("vars(\n  text: r\n)\nmain(\n  attribute:r = http:get(123)\n)").is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  attribute:r = http:get('http://a', 'b')\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  attribute:r = http:post('http://a')\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  attribute:r = http:post('http://a', 123)\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  attribute:r = http:postJson(123, '{}')\n)"
+    )
+    .is_err());
+    assert!(analyze_src(
+        "vars(\n  text: r\n)\nmain(\n  attribute:r = http:postJson('http://a', 42)\n)"
+    )
+    .is_err());
+}

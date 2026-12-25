@@ -212,8 +212,8 @@ fn var_ref(name: &str, locals: &HashSet<String>) -> String {
     }
 }
 
-fn is_sync_module(module: &str) -> bool {
-    matches!(module, "list" | "math" | "text" | "json")
+fn is_sync_call(module: &str, action: &str) -> bool {
+    matches!(module, "list" | "math" | "text" | "json") || (module == "time" && action == "now")
 }
 
 fn is_abortable_call(module: &str, action: &str) -> bool {
@@ -223,6 +223,8 @@ fn is_abortable_call(module: &str, action: &str) -> bool {
             "read" | "readNum" | "readChar" | "readBool" | "readKey"
         ))
         || (module == "file" && matches!(action, "read" | "write" | "append" | "exists"))
+        || (module == "time" && action == "sleep")
+        || (module == "http" && matches!(action, "get" | "post" | "postJson"))
 }
 
 fn condition_contains_call(cond: &Condition) -> bool {
@@ -234,8 +236,12 @@ fn condition_contains_call(cond: &Condition) -> bool {
 
 fn expr_contains_call(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Call { module, args, .. } => {
-            if is_sync_module(module) {
+        ExprKind::Call {
+            module,
+            action,
+            args,
+        } => {
+            if is_sync_call(module, action) {
                 args.iter().any(|arg| match arg {
                     CallArg::Expr(e) => expr_contains_call(e),
                     CallArg::Interpolated(parts) => parts.iter().any(expr_contains_call),
@@ -461,7 +467,7 @@ fn emit_stmt(
                 ctx,
                 in_block,
             );
-            if is_sync_module(module) {
+            if is_sync_call(module, action) {
                 let mut out = format!("{pad}{call_js};\n");
                 let has_async_arg = args.iter().any(|arg| match arg {
                     CallArg::Expr(e) => expr_contains_call(e),
@@ -647,10 +653,16 @@ fn emit_stmt(
             )
         }
         Stmt::Throw { value, .. } => {
-            format!(
-                "{pad}throw new Error({});\n",
-                emit_expr(value, locals, struct_names, ctx, in_block)
-            )
+            let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
+            if in_block && expr_contains_call(value) {
+                let id = *loop_counter;
+                *loop_counter += 1;
+                format!(
+                    "{pad}const _throw_{id} = {val_js};\n{pad}if (_ctrl.signal.aborted) return;\n{pad}throw new Error(_throw_{id});\n"
+                )
+            } else {
+                format!("{pad}throw new Error({val_js});\n")
+            }
         }
         Stmt::TryCatch {
             try_body,
@@ -812,7 +824,7 @@ fn emit_expr(
                 ctx,
                 in_block,
             );
-            if is_sync_module(module) {
+            if is_sync_call(module, action) {
                 call_js
             } else {
                 format!("(await {call_js})")
@@ -1170,6 +1182,68 @@ const _file = {
     } catch {
       return false;
     }
+  },
+};
+
+const _time = {
+  now() { return Date.now(); },
+  sleep(ms, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  },
+};
+
+const _http = {
+  async _request(url, options, signal) {
+    if (signal?.aborted) return "";
+    try {
+      const res = await fetch(url, { ...options, signal: signal ?? undefined });
+      if (signal?.aborted) return "";
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      const text = await res.text();
+      if (signal?.aborted) return "";
+      return text;
+    } catch (e) {
+      if (signal?.aborted) return "";
+      throw e;
+    }
+  },
+  get(url, signal) {
+    return _http._request(url, { method: "GET" }, signal);
+  },
+  post(url, body, signal) {
+    return _http._request(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body,
+      },
+      signal,
+    );
+  },
+  postJson(url, body, signal) {
+    return _http._request(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      },
+      signal,
+    );
   },
 };
 "#;

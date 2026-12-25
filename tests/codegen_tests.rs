@@ -409,3 +409,49 @@ load:main()
     let after_while = &block_js[while_pos..];
     assert!(after_while.contains("}\n    if (_ctrl.signal.aborted) return;"));
 }
+
+#[test]
+fn generates_time_http_and_async_throw_abort() {
+    let src = r#"
+main(
+  vars(
+    num: t0
+    text: a, b, c
+  )
+  attribute:t0 = time:now()
+  time:sleep(10)
+  attribute:a = http:get('http://127.0.0.1/hello')
+  attribute:b = http:post('http://127.0.0.1/echo', 'hi')
+  attribute:c = http:postJson('http://127.0.0.1/api', '{"k":1}')
+  throw file:read('/tmp/err.txt')
+)
+
+load:main()
+"#;
+    let js = compile(src);
+
+    // Runtime contém _time e _http
+    assert!(js.contains("const _time = {"));
+    assert!(js.contains("const _http = {"));
+
+    let block_start = js.find("async function _block_main()").expect("_block_main");
+    let block_js = &js[block_start..];
+
+    // time:now() é síncrono (sem await e sem _ctrl.signal)
+    assert!(block_js.contains("_local_t0 = _time.now();"));
+    assert!(!block_js.contains("await _time.now("));
+    assert!(!block_js.contains("_time.now(_ctrl.signal)"));
+
+    // time:sleep(10) é assíncrono com _ctrl.signal + checagem cooperativa de abort
+    assert!(block_js.contains("await _time.sleep(10, _ctrl.signal);"));
+    assert!(block_js.contains("await _time.sleep(10, _ctrl.signal);\n    if (_ctrl.signal.aborted) return;"));
+
+    // http:get / post / postJson com await e _ctrl.signal
+    assert!(block_js.contains("(await _http.get(\"http://127.0.0.1/hello\", _ctrl.signal))"));
+    assert!(block_js.contains("(await _http.post(\"http://127.0.0.1/echo\", \"hi\", _ctrl.signal))"));
+    assert!(block_js.contains("(await _http.postJson(\"http://127.0.0.1/api\", \"{\\\"k\\\":1}\", _ctrl.signal))"));
+
+    // throw assíncrono emite const _throw_... + abort check + throw new Error(_throw_...)
+    assert!(block_js.contains("const _throw_0 = (await _file.read(\"/tmp/err.txt\", _ctrl.signal));"));
+    assert!(block_js.contains("const _throw_0 = (await _file.read(\"/tmp/err.txt\", _ctrl.signal));\n    if (_ctrl.signal.aborted) return;\n    throw new Error(_throw_0);"));
+}

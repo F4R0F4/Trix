@@ -1,4 +1,4 @@
-# Contexto do Projeto — Trix (`.txr`) v0.8
+# Contexto do Projeto — Trix (`.txr`) v0.9
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
@@ -8,7 +8,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.8.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.9.0`
 - **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -18,7 +18,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Funções puras tipadas (`fn`/`return`) síncronas com recursão direta/indireta e checagem de retorno garantido.
   - Listas tipadas 1D (`list<T>`), módulo nativo síncrono `list:` (com suporte a caminhos mutáveis de `struct`/lista) e iteração `for (item in lista)` com `RangeError` explícito em runtime.
   - Registros tipados (`struct`), construtores nomeados (`Nome(campo = val)`) e padrão (`Nome()`), acesso/escrita encadeada de campos (`.`) e `list<Struct>`.
-  - Biblioteca padrão (Stdlib) tipada: `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `file:` (assíncrono sobre `node:fs/promises` com `AbortController`).
+  - Biblioteca padrão (Stdlib) tipada: `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`), `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo e emissão em bundle único `.mjs`.
   - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
@@ -29,14 +29,23 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test`:** **100/100 testes passando**, **0 erros**, **0 warnings**:
+- **`cargo test`:** **103/103 testes passando**, **0 erros**, **0 warnings**:
   - `src/diagnostics.rs` (`diagnostics::tests`): **3/3 ok**
   - `src/lexer.rs` (`lexer::tests`): **14/14 ok**
   - `tests/parser_tests.rs`: **21/21 ok**
   - `tests/loader_tests.rs`: **6/6 ok**
-  - `tests/semantic_tests.rs`: **43/43 ok**
-  - `tests/codegen_tests.rs`: **13/13 ok**
-- **Recursos `v0.8` implementados e validados no Node.js:**
+  - `tests/semantic_tests.rs`: **45/45 ok**
+  - `tests/codegen_tests.rs`: **14/14 ok**
+- **Recursos `v0.9` implementados e validados no Node.js:**
+  - **Módulo `time:` (impuro — proibido em `fn` e `let`):**
+    - `time:now()` (`() -> num`): síncrono (`Date.now()`, sem `await` e sem `_ctrl.signal`).
+    - `time:sleep(ms)` (`num -> void`): assíncrono com `_ctrl.signal`, `clearTimeout` no evento `abort` (e remoção de listener no `resolve`) para encerrar imediatamente ao dar `kill:` sem prender o event loop.
+  - **Módulo `http:` (assíncrono e impuro — proibido em `fn` e `let`):**
+    - `http:get(url)`, `http:post(url, body)` (`text/plain; charset=utf-8`) e `http:postJson(url, body)` (`application/json`) usando `fetch` nativo com `{ signal: _ctrl.signal }`.
+    - Respostas `!res.ok` (4xx/5xx) lançam `Error("HTTP <status> <statusText>")`, capturáveis via `try`/`catch`. Cancelamento via `AbortController` retorna `""` limpo e o bloco encerra via `if (_ctrl.signal.aborted) return;`.
+  - **Polish `throw` assíncrono em blocos:** `Stmt::Throw` com chamada assíncrona em blocos avalia para `const _throw_<id> = ...;`, verifica `if (_ctrl.signal.aborted) return;` e só então executa `throw new Error(_throw_<id>);`.
+  - **Demo e documentação:** `examples/v09_demo.txr` adicionado; `Cargo.toml`, `README.md`, `SPEC.md` e `AI_CONTEXT.md` atualizados para `v0.9.0`.
+- **Recursos `v0.8` preservados sem regressão:**
   - **Tratamento de erros (`try` / `catch` / `throw`):**
     - `TokenKind::{Try, Catch, Throw}` (31 palavras reservadas), `Stmt::TryCatch` e `Stmt::Throw`.
     - `throw <expr>` exige `text` e compila para `throw new Error(<expr>);`.
@@ -49,6 +58,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 - **Recursos `v0.7`, `v0.6`, `v0.5`, `v0.4`, `v0.3` e `v0.2` preservados sem regressão:**
   - Módulos multi-arquivo (`import` transitivo, diamante deduplicado, detecção de ciclos, `SourceMap` multi-arquivo, bundle único `.mjs`), Stdlib `math:`, `text:`, `json:` (tipado com validação de schema) e `file:` (`node:fs/promises` + `AbortController`), polish `list:` em caminhos mutáveis de `struct`/lista, registros tipados (`struct`), acesso/escrita de campos (`.`), fábricas `_default_*`, `list<Struct>`, listas tipadas 1D (`list<T>`), módulo síncrono `list:`, indexação segura (`RangeError`), `for-in` sobre listas, funções puras (`fn` / `return` / `->`), cancelamento real de `kill:` (`AbortController`), operadores `not` e `%`, loops `while`/`for` com `break`/`continue`, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + trecho `^~~~`, CLI `trix run`, e blocos com parâmetros + escopo local.
 - **Exemplos validados no Node.js:**
+  - `examples/v09_demo.txr` (testado contra servidor `node:http` local efêmero na porta `0`) → `status = 0`, imprime `1. elapsed>=10: true`, `2. GET /hello: hello from trix server`, `3. POST /echo: echo: ola trix`, `4. POST JSON /api: ok=true, echo=PING, count=8`, `5. HTTP 404 caught: HTTP 404 Not Found`, `6. HTTP 500 caught: HTTP 500 Internal Server Error`, `v09_demo done`; cancelamento real via `kill:` validado em `time:sleep(5000)` (~74ms) e `http:get('.../slow')` (~78ms) sem prender o event loop.
   - `examples/v08_demo.txr` via `cargo run -- run examples/v08_demo.txr` → `status = 0`, captura e imprime: `1. custom throw: valor deve ser positivo`, `2. list RangeError: List index out of bounds: 99 (length 3)`, `3. json TypeError: JSON schema mismatch at $.version: expected finite num, got string`, `4. file error: ENOENT: no such file or directory, open '/tmp/trix_nonexistent_v08_demo.txt'` e `v08_demo done`.
   - `examples/v07_multi/main.txr` via `cargo run -- run examples/v07_multi/main.txr` → `status = 0`, imprime `[op #1] INIT USER`, `[op #2] ADD BONUS TAG`, `user=ANA SILVA, tags=3, finalScore=46, ops=2`.
   - `examples/v06_demo.txr` via `cargo run -- run examples/v06_demo.txr` → `status = 0`, imprime `exists=true, name=TRIX STDLIB, v=4`, `tags (4): math, text, json, file`, `parsedTags=alpha + beta, len=11`, `file_contains_name=true`.
@@ -67,9 +77,9 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ```text
 trix/
-├── Cargo.toml                 # Pacote `trix` v0.8.0, edition 2021, sem dependências externas
+├── Cargo.toml                 # Pacote `trix` v0.9.0, edition 2021, sem dependências externas
 ├── README.md                  # Apresentação, instalação, uso da CLI e exemplo rápido em português
-├── SPEC.md                    # Especificação oficial da linguagem v0.8
+├── SPEC.md                    # Especificação oficial da linguagem v0.9
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
@@ -79,7 +89,8 @@ trix/
 │   ├── v05_demo.txr           # Demo v0.5 (struct, acesso/escrita de campos, list<Struct>, fn pura e let reativo)
 │   ├── v06_demo.txr           # Demo v0.6 (Stdlib math:, text:, json:, file: e mutação list: em caminhos de struct)
 │   ├── v07_multi/             # Demo v0.7 multi-arquivo (common.txr, math_utils.txr, models/user.txr, main.txr)
-│   └── v08_demo.txr           # Demo v0.8 (try/catch/throw capturando erro customizado, RangeError, TypeError e file:)
+│   ├── v08_demo.txr           # Demo v0.8 (try/catch/throw capturando erro customizado, RangeError, TypeError e file:)
+│   └── v09_demo.txr           # Demo v0.9 (time:now, time:sleep, http:get/post/postJson + json:parse e HTTP 404/500 em try/catch)
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
 ├── src/
@@ -95,16 +106,16 @@ trix/
 │   ├── semantic/
 │   │   ├── mod.rs             # `SemanticContext` (`json_parse_types`, `symbols`, `let_deps`) e `analyze()`
 │   │   ├── symbols.rs         # `SymbolTable` (`vars`, `blocks`, `functions`, `structs` com detecção de ciclos via DFS 3-cores)
-│   │   ├── type_checker.rs    # Verificação estática, `try`/`catch`/`throw`, Stdlib (`math:`, `text:`, `json:`, `file:`), structs, inferência de `[]` e `json:parse`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
+│   │   ├── type_checker.rs    # Verificação estática, `try`/`catch`/`throw`, Stdlib (`math:`, `text:`, `json:`, `file:`, `time:`, `http:`), structs, inferência de `[]` e `json:parse`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
 │   │   └── dependency.rs      # Grafo de dependências de `let` (proibindo `let` em `if`/`else`/`while`/`for`/`try`/`catch`) e detecção de ciclos via DFS
 │   └── codegen/
 │       ├── mod.rs
-│       └── javascript.rs      # Emite ESModule único com `try`/`catch`/`throw`, `_default_*`, `state`, getters lazy, `_fn_*`, `_local_*`, `_active`, `_console`, `_list`, `_math`, `_text`, `_json` e `_file`
+│       └── javascript.rs      # Emite ESModule único com `try`/`catch`/`throw`, `_default_*`, `state`, getters lazy, `_fn_*`, `_local_*`, `_active`, `_console`, `_list`, `_math`, `_text`, `_json`, `_file`, `_time` e `_http`
 └── tests/
     ├── parser_tests.rs        # 21 testes de integração do parser
     ├── loader_tests.rs        # 6 testes de integração do loader multi-arquivo e SourceMap
-    ├── semantic_tests.rs      # 43 testes de integração (tipos, símbolos, `try`/`catch`/`throw`, Stdlib v0.6, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
-    └── codegen_tests.rs       # 13 testes de integração do JS gerado
+    ├── semantic_tests.rs      # 45 testes de integração (tipos, símbolos, `time:`/`http:`, `try`/`catch`/`throw`, Stdlib v0.6, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
+    └── codegen_tests.rs       # 14 testes de integração do JS gerado
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
@@ -229,7 +240,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v0.6** | Stdlib básica (`math:`, `text:`, `json:` tipado com validação de schema, `file:` assíncrono com `AbortController`) e polish `list:` em caminhos mutáveis | **Concluída** |
 | **v0.7** | Múltiplos arquivos `.txr` (`import` transitivo e diamante deduplicado, detecção de ciclos), `SourceMap` multi-arquivo e bundle único `.mjs` | **Concluída** |
 | **v0.8** | Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e `fn` pura, integração cooperativa com `AbortController` e polish de `while` assíncrono | **Concluída** |
-| **v0.9 / v1.0** | `http:` / `time:`, listas multidimensionais (`list<list<T>>`), interop JS/npm tipada, extensão VS Code, LSP em Rust (`tower-lsp`), source maps JS e `trix fmt` | **Próximos passos** |
+| **v0.9** | Módulos `time:` (`now`, `sleep` cancelável) e `http:` (`get`, `post`, `postJson` sobre `fetch` com `AbortController`) + polish de `throw` assíncrono | **Concluída** |
+| **v1.0** | Listas multidimensionais (`list<list<T>>`), interop JS/npm tipada, extensão VS Code, LSP em Rust (`tower-lsp`), source maps JS e `trix fmt` | **Próximos passos** |
 
 ---
 

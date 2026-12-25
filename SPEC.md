@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.8`)
+# Trix Language Specification (`v0.9`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -509,9 +509,9 @@ async function readKey(prompt = "", signal = null) {
 }
 ```
 
-### 6.1 Biblioteca Padrão (Stdlib): `math:`, `text:`, `json:` e `file:` (`v0.6`)
+### 6.1 Biblioteca Padrão (Stdlib): `math:`, `text:`, `json:`, `file:`, `time:` e `http:` (`v0.6`–`v0.9`)
 
-Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`math:`**, **`text:`** e **`json:`** são **síncronos e puros** (sem `await`, permitidos em blocos, `fn` e `let`). O módulo **`file:`** é **assíncrono e impuro** (usa `node:fs/promises` com `await`, `AbortController` e é **proibido** em `fn` e `let`).
+Os módulos da Stdlib seguem a convenção `modulo:acao(...)`. Os módulos **`math:`**, **`text:`** e **`json:`** são **síncronos e puros** (sem `await`, permitidos em blocos, `fn` e `let`). Os módulos **`file:`**, **`time:`** e **`http:`** são **impuros** (proibidos em `fn` e `let`); com exceção de `time:now()` (síncrono), todos os demais usam `await` e `AbortController` (`_ctrl.signal`) em blocos.
 
 #### `math:` (síncrono e puro)
 | Comando Trix | Assinatura | Comportamento |
@@ -559,6 +559,48 @@ Usa `node:fs/promises` com `await`, propagação de `_ctrl.signal` (`AbortContro
 | `file:write(path, content)` | `(text, text) -> void` | Escreve/sobrescreve arquivo UTF-8 (proibido em expressão) |
 | `file:append(path, content)` | `(text, text) -> void` | Acrescenta conteúdo ao final em UTF-8 (proibido em expressão) |
 | `file:exists(path)` | `text -> bool` | Verifica se o caminho existe (`fs.access`) |
+
+#### `time:` (impuro — proibido em `fn` e `let`)
+| Comando Trix | Assinatura | Natureza | Comportamento |
+| --- | --- | --- | --- |
+| `time:now()` | `() -> num` | Síncrono / Impuro | Timestamp atual em ms (`Date.now()`; proibido em `fn`/`let` por ser não-determinístico) |
+| `time:sleep(ms)` | `num -> void` | Assíncrono / Impuro | Aguarda `ms` milissegundos (proibido em expressão); cancela com `clearTimeout` no evento `abort` para não prender o event loop ao dar `kill:` |
+
+#### `http:` (assíncrono e impuro — proibido em `fn` e `let`)
+Usa `fetch` nativo do Node.js / Bun com `{ signal: _ctrl.signal }` e checagem cooperativa `if (_ctrl.signal.aborted) return;` em blocos:
+
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `http:get(url)` | `text -> text` | Requisição `GET` retornando corpo como `text` |
+| `http:post(url, body)` | `(text, text) -> text` | Requisição `POST` (`text/plain; charset=utf-8`) retornando corpo como `text` |
+| `http:postJson(url, body)` | `(text, text) -> text` | Requisição `POST` (`application/json`) retornando corpo como `text` (combina com `json:stringify`/`json:parse`) |
+
+- **Erros HTTP:** respostas com `!res.ok` (status 4xx/5xx) lançam `Error` contendo status e mensagem (ex.: `HTTP 404 Not Found`), capturável via `try`/`catch`.
+- **Cancelamento (`kill:`):** se `signal?.aborted`, a operação retorna `""` limpo (sem lançar erro) e o bloco encerra via `if (_ctrl.signal.aborted) return;`.
+
+```trix
+struct ApiReply(
+  bool: ok
+  text: echo
+)
+
+main(
+  vars(
+    num: t0
+    text: raw
+    ApiReply: reply
+  )
+  attribute:t0 = time:now()
+  time:sleep(10)
+  try (
+    attribute:raw = http:postJson('http://127.0.0.1:8080/echo', '{"hello":"trix"}')
+    attribute:reply = json:parse(raw)
+    console:printLine('ok=' reply.ok ', echo=' reply.echo ', elapsed=' (time:now() - t0))
+  ) catch (err) (
+    console:printLine('HTTP error: ' err)
+  )
+)
+```
 
 ```trix
 struct Config(
@@ -618,9 +660,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.8`)
+## 8. Convenções para o Compilador (`v0.9`)
 
-- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.8 (planejado para versões futuras):** `http:` / `time:` (`v0.9`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
+- **Fora de escopo na v0.9 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.

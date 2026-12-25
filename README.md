@@ -2,8 +2,13 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-## Destaques da v0.8.0
+## Destaques da v0.9.0
 
+- **Módulos `time:` e `http:` com `AbortController`:**
+  - `time:now()` (síncrono/impuro, `() -> num`) e `time:sleep(ms)` (assíncrono/impuro, `num -> void`, com `clearTimeout` no evento `abort` para encerrar instantaneamente ao dar `kill:`).
+  - `http:get(url)`, `http:post(url, body)` (`text/plain; charset=utf-8`) e `http:postJson(url, body)` (`application/json`) usando `fetch` nativo com `{ signal: _ctrl.signal }`.
+  - Respostas HTTP 4xx/5xx lançam `Error` (`HTTP <status> <statusText>`) capturável via `try`/`catch`; integração direta com `json:stringify`/`json:parse` em `struct`.
+  - Polish de `throw` assíncrono em blocos: checagem cooperativa `if (_ctrl.signal.aborted) return;` antes de lançar quando a expressão contém chamada assíncrona.
 - **Tratamento de erros (`try` / `catch` / `throw`):**
   - Captura segura e tipada de erros customizados (`throw 'mensagem'`) e exceções de runtime (`RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse` e falhas de `file:` em blocos).
   - Variável `err` do `catch (err)` com tipo `text`, escopo local, somente-leitura e sem shadowing.
@@ -15,9 +20,9 @@
   - Compartilhamento de `struct`, `fn`, blocos nomeados e `vars(...)` globais entre arquivos.
 - **Diagnósticos multi-arquivo (`SourceMap`):**
   - Erros léxicos, sintáticos e semânticos apontam o arquivo `.txr` exato com `{arquivo}:{linha}:{coluna}` e trecho destacado com `^~~~`.
-- **Biblioteca Padrão (Stdlib) tipada (`math:`, `text:`, `json:`, `file:`):**
+- **Biblioteca Padrão (Stdlib) tipada (`math:`, `text:`, `json:`, `file:`, `time:`, `http:`):**
   - `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`).
-  - `file:` assíncrono sobre `node:fs/promises` com `await` + `AbortController` em blocos.
+  - `file:`, `time:` e `http:` (impuros; com `await` + `AbortController` em blocos, exceto `time:now()` síncrono).
 - **Registros tipados (`struct`) e listas tipadas 1D (`list<T>`):**
   - Construtores nomeados `User(name = 'Ana', age = 25)` e padrão `User()`, acesso/mutação encadeada de campos (`.`), `list<Struct>`, indexação segura (`RangeError`) e `for (item in lista)`.
 - **Reatividade nativa, blocos e funções puras (`fn`):**
@@ -46,6 +51,7 @@ cargo run -- examples/v07_multi/main.txr
 cargo run -- examples/calc.txr dist/meu_calc.mjs
 
 # Compilar e executar imediatamente (usa node, com fallback para bun)
+cargo run -- run examples/v09_demo.txr
 cargo run -- run examples/v08_demo.txr
 cargo run -- run examples/v07_multi/main.txr
 cargo run -- run examples/v06_demo.txr
@@ -54,19 +60,28 @@ cargo run -- run examples/v04_demo.txr
 cargo run -- run examples/v03_demo.txr
 ```
 
-## Exemplo Rápido (`try` / `catch` / `throw` — `v0.8.0`)
+## Exemplo Rápido (`time:` / `http:` / `try` / `catch` — `v0.9.0`)
 
 ```trix
-fn requirePositive(num: x) -> num (
-  if x <= 0 then throw 'valor deve ser positivo'
-  return x
+struct ApiReply(
+  bool: ok
+  text: echo
 )
 
 main(
+  vars(
+    num: t0
+    text: raw
+    ApiReply: reply
+  )
+  attribute:t0 = time:now()
+  time:sleep(10)
   try (
-    console:printLine('ok=' (requirePositive(-1)))
+    attribute:raw = http:postJson('http://127.0.0.1:8080/api', '{"ok":true,"echo":"trix"}')
+    attribute:reply = json:parse(raw)
+    console:printLine('ok=' (reply.ok) ', echo=' (reply.echo) ', elapsed=' (time:now() - t0))
   ) catch (err) (
-    console:printLine('erro capturado: ' err)
+    console:printLine('HTTP error: ' err)
   )
 )
 
@@ -77,6 +92,7 @@ load:main()
 
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/v09_demo.txr](./examples/v09_demo.txr) — módulos `time:` e `http:` (`time:now`, `time:sleep`, `http:get`, `http:post`, `http:postJson` + `json:parse` em `struct` e captura de HTTP 404/500 via `try`/`catch`)
   - [examples/v08_demo.txr](./examples/v08_demo.txr) — tratamento de erros (`try`/`catch`/`throw`) capturando erro customizado em `fn`, `RangeError` de `list:`, `TypeError` de `json:parse` e falha de `file:read`
   - [examples/v07_multi/main.txr](./examples/v07_multi/main.txr) — projeto multi-arquivo (`import` transitivo, diamante deduplicado, `struct`, `fn`, bloco nomeado e `vars` compartilhados em bundle único `.mjs`)
   - [examples/v06_demo.txr](./examples/v06_demo.txr) — Stdlib (`math:`, `text:`, `json:`, `file:`) e mutação de `list:` em caminhos de `struct`

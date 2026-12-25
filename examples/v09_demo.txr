@@ -1,0 +1,60 @@
+<> Demo Trix v0.9 — Módulos time: e http: (com AbortController e try/catch)
+
+struct ApiReply(
+  bool: ok
+  text: echo
+  num: count
+)
+
+fn endpoint(text: base, text: path) -> text (
+  return text:join([base, path], '')
+)
+
+main(
+  vars(
+    text: baseUrl, helloBody, echoBody, rawJson
+    num: t0, elapsed
+    ApiReply: reply
+  )
+
+  attribute:baseUrl = console:read()
+
+  <> 1. time:now() e time:sleep(15)
+  attribute:t0 = time:now()
+  time:sleep(15)
+  attribute:elapsed = time:now() - t0
+  console:printLine('1. elapsed>=10: ' (elapsed >= 10))
+
+  <> 2. http:get 200
+  attribute:helloBody = http:get(endpoint(baseUrl, '/hello'))
+  console:printLine('2. GET /hello: ' helloBody)
+
+  <> 3. http:post 200 (text/plain)
+  attribute:echoBody = http:post(endpoint(baseUrl, '/echo'), 'ola trix')
+  console:printLine('3. POST /echo: ' echoBody)
+
+  <> 4. http:postJson + json:parse em struct
+  attribute:rawJson = http:postJson(endpoint(baseUrl, '/api'), json:stringify(ApiReply(ok = true, echo = 'ping', count = 7)))
+  attribute:reply = json:parse(rawJson)
+  console:printLine('4. POST JSON /api: ok=' (reply.ok) ', echo=' (reply.echo) ', count=' (reply.count))
+
+  <> 5. Erro HTTP 404 capturado via try/catch
+  try (
+    attribute:helloBody = http:get(endpoint(baseUrl, '/missing'))
+    console:printLine('unexpected=' helloBody)
+  ) catch (err) (
+    console:printLine('5. HTTP 404 caught: ' err)
+  )
+
+  <> 6. Erro HTTP 500 capturado via try/catch
+  try (
+    attribute:helloBody = http:get(endpoint(baseUrl, '/boom'))
+    console:printLine('unexpected=' helloBody)
+  ) catch (err) (
+    console:printLine('6. HTTP 500 caught: ' err)
+  )
+
+  console:printLine('v09_demo done')
+)
+
+load:main()

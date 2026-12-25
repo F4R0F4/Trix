@@ -1885,6 +1885,35 @@ fn check_call(
                 expect_value,
             );
         }
+        "time" => {
+            return check_time_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+                expect_value,
+            );
+        }
+        "http" => {
+            return check_http_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
         _ => {}
     }
 
@@ -2611,6 +2640,196 @@ fn check_file_call(
         _ => {
             errors.push(SemanticError {
                 message: format!("Ação desconhecida 'file:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_time_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    if fn_ctx.is_some() {
+        errors.push(SemanticError {
+            message: format!("Função pura 'fn' não pode chamar 'time:{}'", action),
+            span,
+        });
+        return None;
+    }
+    if in_let {
+        errors.push(SemanticError {
+            message: format!("Fórmula 'let' não pode chamar 'time:{}'", action),
+            span,
+        });
+        return None;
+    }
+
+    match action {
+        "now" => {
+            if !args.is_empty() {
+                errors.push(SemanticError {
+                    message: format!("'time:now' espera 0 argumentos, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            Some(VarType::Num)
+        }
+        "sleep" => {
+            if expect_value {
+                errors.push(SemanticError {
+                    message: "Ação 'time:sleep' não retorna valor e não pode ser usada em expressão"
+                        .to_string(),
+                    span,
+                });
+            }
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!("'time:sleep' espera 1 argumento, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "time",
+                action,
+                "argumento 1",
+                &VarType::Num,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'time:{}'", action),
+                span,
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_http_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) -> Option<VarType> {
+    if fn_ctx.is_some() {
+        errors.push(SemanticError {
+            message: format!("Função pura 'fn' não pode chamar 'http:{}'", action),
+            span,
+        });
+        return None;
+    }
+    if in_let {
+        errors.push(SemanticError {
+            message: format!("Fórmula 'let' não pode chamar 'http:{}'", action),
+            span,
+        });
+        return None;
+    }
+
+    match action {
+        "get" => {
+            if args.len() != 1 {
+                errors.push(SemanticError {
+                    message: format!("'http:get' espera 1 argumento, mas recebeu {}", args.len()),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "http",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        "post" | "postJson" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'http:{}' espera 2 argumentos, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "http",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "http",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        _ => {
+            errors.push(SemanticError {
+                message: format!("Ação desconhecida 'http:{}'", action),
                 span,
             });
             None
