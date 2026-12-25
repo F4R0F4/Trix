@@ -1,0 +1,85 @@
+# Changelog
+
+Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arquivo.
+
+O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
+
+## [1.0.0] - 2026-12-25
+
+### Adicionado
+- **Formatador oficial (`src/formatter.rs`):** formatação determinística e idempotente de código `.txr` com validação léxica/sintática prévia, indentação de 2 espaços, preservação integral de comentários `<>` e strings `'...'`, suporte a `) catch (err) (`, blocos parametrizados e `if` inline vs multilinha.
+- **CLI completa (`src/main.rs`):**
+  - `trix build <arquivo.txr> [saida.mjs]` (mantendo alias retrocompatível `trix <arquivo.txr> [saida.mjs]`)
+  - `trix run <arquivo.txr> [saida.mjs]`
+  - `trix check <arquivo.txr>` (validação sem emitir `.mjs`)
+  - `trix fmt <arquivo.txr>`, `trix fmt --check <arquivo.txr>` e `trix fmt --stdin`
+  - `trix --version` / `-V` e `trix --help` / `-h`
+- **Extensão oficial para VS Code (`editors/vscode/`):** realce de sintaxe TextMate (`.txr`), configuração de linguagem, snippets, formatação sob demanda via `trix fmt --stdin`, autocomplete contextual para módulos (`:`) e diagnósticos multi-arquivo em tempo real via `trix check`.
+- **Integração Contínua (`.github/workflows/ci.yml`):** pipeline GitHub Actions com Rust stable + Node.js 22 (`RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e execução de todos os demos no Node.js).
+- **Documentação de release:** `CHANGELOG.md`, `SPEC.md §9` e atualização completa de `README.md` e `AI_CONTEXT.md`.
+
+## [0.9.0] - 2026-12-25
+
+### Adicionado
+- **Módulo `time:` (impuro):** `time:now()` (síncrono, `() -> num`) e `time:sleep(ms)` (assíncrono com `AbortController` e `clearTimeout` no evento `abort`).
+- **Módulo `http:` (assíncrono e impuro):** `http:get(url)`, `http:post(url, body)` (`text/plain; charset=utf-8`) e `http:postJson(url, body)` (`application/json`) usando `fetch` nativo com `{ signal: _ctrl.signal }` e erros `HTTP <status> <statusText>` capturáveis via `try`/`catch`.
+- **Polish de `throw` assíncrono em blocos:** checagem cooperativa `if (_ctrl.signal.aborted) return;` antes de lançar quando a expressão contém chamada assíncrona.
+- Exemplo completo `examples/v09_demo.txr`.
+
+## [0.8.0] - 2026-12-25
+
+### Adicionado
+- **Tratamento de erros tipado (`try` / `catch` / `throw`):**
+  - `throw <expr>` exigindo `text` (compila para `throw new Error(...)`).
+  - `catch (err)` com variável local `err: text` somente-leitura e sem shadowing.
+  - Suporte em blocos e funções puras `fn` (incluindo análise de retorno garantido `stmts_always_return`).
+  - Proteção cooperativa com `AbortController` no `catch` de blocos (`if (_ctrl.signal.aborted) return;`).
+- **Polish de `while` assíncrono:** checagem cooperativa de aborto logo após loops `while` com condição assíncrona em blocos.
+- Exemplo completo `examples/v08_demo.txr`.
+
+## [0.7.0] - 2026-12-25
+
+### Adicionado
+- **Módulos e múltiplos arquivos (`import`):**
+  - Diretiva de topo `import './caminho.txr'` relativa ao arquivo atual.
+  - Suporte a imports transitivos e grafos em diamante deduplicados por caminho canônico.
+  - Detecção estática de ciclos entre arquivos e proibição de instruções executáveis de topo em arquivos importados.
+  - Emissão em bundle único `.mjs` em ordem topológica.
+- **Diagnósticos multi-arquivo (`SourceMap`):** erros léxicos, sintáticos e semânticos apontam `{arquivo}:{linha}:{coluna}` com trecho `^~~~`.
+- Projeto exemplo multi-arquivo `examples/v07_multi/`.
+
+## [0.6.0] - 2026-12-25
+
+### Adicionado
+- **Biblioteca Padrão (Stdlib):**
+  - `math:` (síncrono e puro): `abs`, `floor`, `ceil`, `round`, `sqrt`, `min`, `max`, `pow`.
+  - `text:` (síncrono e puro): `len`, `upper`, `lower`, `trim`, `contains`, `replace`, `split`, `join`.
+  - `json:` (síncrono e puro, sem `any`): `stringify` e `parse` com inferência contextual e validação recursiva de schema em runtime (`TypeError`).
+  - `file:` (assíncrono sobre `node:fs/promises` com `AbortController`): `read`, `write`, `append`, `exists`.
+- **Polish `list:`:** suporte a mutações (`list:push`/`pop`/`clear` e `attribute:caminho[i] = ...`) em caminhos mutáveis de `struct`/lista.
+- Exemplo completo `examples/v06_demo.txr`.
+
+## [0.5.0] - 2026-12-25
+
+### Adicionado
+- **Registros tipados (`struct`):**
+  - Declaração de topo `struct Nome( ... )` com detecção de definições cíclicas via DFS.
+  - Construtores nomeados `Nome(campo = val)` e construtor padrão `Nome()` com fábricas `_default_Nome()`.
+  - Acesso e escrita encadeados de campos (`.`), suporte a `list<Struct>`, uso em funções puras `fn` e fórmulas reativas `let`.
+- Exemplo completo `examples/v05_demo.txr`.
+
+## [0.4.0] - 2026-12-25
+
+### Adicionado
+- **Listas tipadas 1D (`list<T>`):** literais homogêneos `[...]`, inferência de `[]`, indexação segura com `RangeError` explícito em runtime.
+- **Módulo nativo síncrono `list:`:** `len`, `push`, `pop`, `clear`, `slice`, `concat`.
+- **Iteração `for (item in lista)`** com inferência de tipo e proteção contra shadowing.
+- Documentação inicial em `README.md` e exemplo `examples/v04_demo.txr`.
+
+## [0.3.0] - 2026-12-25
+
+### Adicionado
+- **Funções puras tipadas (`fn` / `return` / `->`):** funções síncronas com recursão direta/indireta, verificação estrita de pureza e checagem de retorno garantido, utilizáveis em expressões e fórmulas `let`.
+- **Cancelamento real em `kill:` via `AbortController`:** `_active` mapeando blocos ativos, propagação de `_ctrl.signal` em leituras assíncronas e checagem cooperativa após `await` e em loops.
+- **Recursos de `v0.2` consolidados:** operadores `not` e `%`, loops `while` e `for (i in a..b)` com `break`/`continue`, blocos parametrizados e `vars(...)` local, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + `^~~~` e subcomando `trix run`.
+- Exemplos `examples/calc.txr`, `examples/v02_demo.txr` e `examples/v03_demo.txr`.

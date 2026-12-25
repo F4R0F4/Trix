@@ -1,4 +1,4 @@
-# Contexto do Projeto — Trix (`.txr`) v0.9
+# Contexto do Projeto — Trix (`.txr`) v1.0.0
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
@@ -8,7 +8,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.9.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.0.0`
 - **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -21,6 +21,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Biblioteca padrão (Stdlib) tipada: `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`), `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo e emissão em bundle único `.mjs`.
   - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
+  - CLI oficial completa (`build`, `run`, `check`, `fmt` in-place/`--check`/`--stdin`, `--version`, `--help`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -29,13 +30,21 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test`:** **103/103 testes passando**, **0 erros**, **0 warnings**:
+- **`cargo test`:** **120/120 testes passando**, **0 erros**, **0 warnings**:
   - `src/diagnostics.rs` (`diagnostics::tests`): **3/3 ok**
+  - `src/formatter.rs` (`formatter::tests`): **9/9 ok**
   - `src/lexer.rs` (`lexer::tests`): **14/14 ok**
   - `tests/parser_tests.rs`: **21/21 ok**
   - `tests/loader_tests.rs`: **6/6 ok**
   - `tests/semantic_tests.rs`: **45/45 ok**
   - `tests/codegen_tests.rs`: **14/14 ok**
+  - `tests/formatter_tests.rs`: **8/8 ok**
+- **Recursos `v1.0.0` implementados e validados:**
+  - **Formatador oficial (`src/formatter.rs`):** validação prévia com `Lexer` + `Parser`, indentação determinística de 2 espaços, preservação integral de comentários `<>` e strings `'...'`, suporte a `) catch (err) (`, blocos parametrizados, `if` inline vs multilinha e garantia de idempotência (`fmt(fmt(src)) == fmt(src)`).
+  - **CLI oficial completa (`src/main.rs`):** `trix build` (com alias retrocompatível `trix <arquivo.txr>`), `trix run`, `trix check` (sem emitir `.mjs`), `trix fmt` (in-place, `--check` e `--stdin` sem poluir `stdout` em erro), `--version`/`-V` e `--help`/`-h`.
+  - **Extensão VS Code (`editors/vscode/`):** realce TextMate (`.txr`, 31 palavras reservadas), `language-configuration.json`, snippets, formatação via `trix fmt --stdin`, autocomplete contextual para módulos (`:`) e diagnósticos multi-arquivo via `trix check` (zero dependências npm).
+  - **GitHub Actions CI (`.github/workflows/ci.yml`):** Rust stable + Node.js 22 rodando `RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e regressão de todos os exemplos no Node.js.
+  - **Documentação de release:** `CHANGELOG.md` (Keep a Changelog de `v0.3.0` a `v1.0.0`), `SPEC.md §9`, `README.md`, `Cargo.toml` (`1.0.0`) e `AI_CONTEXT.md`.
 - **Recursos `v0.9` implementados e validados no Node.js:**
   - **Módulo `time:` (impuro — proibido em `fn` e `let`):**
     - `time:now()` (`() -> num`): síncrono (`Date.now()`, sem `await` e sem `_ctrl.signal`).
@@ -77,10 +86,16 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ```text
 trix/
-├── Cargo.toml                 # Pacote `trix` v0.9.0, edition 2021, sem dependências externas
-├── README.md                  # Apresentação, instalação, uso da CLI e exemplo rápido em português
-├── SPEC.md                    # Especificação oficial da linguagem v0.9
+├── .github/
+│   └── workflows/
+│       └── ci.yml             # Pipeline CI GitHub Actions (Rust stable + Node 22, -D warnings, VS Code check, demos)
+├── Cargo.toml                 # Pacote `trix` v1.0.0, edition 2021, sem dependências externas
+├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.0.0) em Keep a Changelog
+├── README.md                  # Apresentação, instalação, CLI completa, extensão VS Code e exemplos
+├── SPEC.md                    # Especificação oficial da linguagem v1.0.0 (inclui §9 CLI e formatador)
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
+├── editors/
+│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.0.0, zero deps npm: grammar, snippets, fmt, autocomplete, diagnostics)
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
 │   ├── v02_demo.txr           # Demo v0.2 (not, %, while, for, break/continue, parâmetros e vars local)
@@ -94,9 +109,10 @@ trix/
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
 ├── src/
-│   ├── lib.rs                 # Expõe `pub mod codegen, diagnostics, lexer, loader, parser, semantic`
-│   ├── main.rs                # CLI: `trix <arquivo.txr> [saida.mjs]` e `trix run <arquivo.txr> [saida.mjs]` (usa `loader::load_program` + `SourceMap`)
+│   ├── lib.rs                 # Expõe `pub mod codegen, diagnostics, formatter, lexer, loader, parser, semantic`
+│   ├── main.rs                # CLI v1.0.0: `build` (+ alias), `run`, `check`, `fmt` (in-place/--check/--stdin), `--version`/`-V`, `--help`/`-h`
 │   ├── diagnostics.rs         # Conversão `Span` -> `line:col` + formatação com arquivo e trecho `^~~~` (3 testes)
+│   ├── formatter.rs           # Formatador determinístico e idempotente para `.txr` com validação sintática prévia (9 testes)
 │   ├── lexer.rs               # Tokenização com Span em bytes UTF-8, `base_offset`, `import`, `try`/`catch`/`throw` + 14 testes unitários
 │   ├── loader.rs              # Resolução de grafo de `import` (transitivo, diamante, ciclos), `SourceMap` e merge topológico
 │   ├── parser/
@@ -115,14 +131,15 @@ trix/
     ├── parser_tests.rs        # 21 testes de integração do parser
     ├── loader_tests.rs        # 6 testes de integração do loader multi-arquivo e SourceMap
     ├── semantic_tests.rs      # 45 testes de integração (tipos, símbolos, `time:`/`http:`, `try`/`catch`/`throw`, Stdlib v0.6, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
-    └── codegen_tests.rs       # 14 testes de integração do JS gerado
+    ├── codegen_tests.rs       # 14 testes de integração do JS gerado
+    └── formatter_tests.rs     # 8 testes de integração do formatador e subcomandos da CLI (`--version`, `--help`, `check`, `build`, `fmt`)
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
 
 ---
 
-## 4. Regras Arquiteturais Invioláveis (`v0.8`)
+## 4. Regras Arquiteturais Invioláveis (`v1.0.0`)
 
 ### Lexer (`src/lexer.rs`)
 - `Lexer<'a>` trabalha diretamente sobre `&'a str`, avançando por `ch.len_utf8()`.
@@ -241,7 +258,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v0.7** | Múltiplos arquivos `.txr` (`import` transitivo e diamante deduplicado, detecção de ciclos), `SourceMap` multi-arquivo e bundle único `.mjs` | **Concluída** |
 | **v0.8** | Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e `fn` pura, integração cooperativa com `AbortController` e polish de `while` assíncrono | **Concluída** |
 | **v0.9** | Módulos `time:` (`now`, `sleep` cancelável) e `http:` (`get`, `post`, `postJson` sobre `fetch` com `AbortController`) + polish de `throw` assíncrono | **Concluída** |
-| **v1.0** | Listas multidimensionais (`list<list<T>>`), interop JS/npm tipada, extensão VS Code, LSP em Rust (`tower-lsp`), source maps JS e `trix fmt` | **Próximos passos** |
+| **v1.0.0** | CLI oficial completa (`build`/`run`/`check`/`fmt`/`--version`/`--help`), formatador (`src/formatter.rs`), extensão VS Code (`editors/vscode/`), CI GitHub Actions e `CHANGELOG.md` | **Concluída** |
+| **v1.1+** | LSP completo em Rust (`tower-lsp`), listas multidimensionais (`list<list<T>>`), interop JS/npm tipada e source maps JS | **Próximos passos** |
 
 ---
 

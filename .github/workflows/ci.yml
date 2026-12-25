@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run cargo test with -D warnings
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test
+
+      - name: Build Trix compiler
+        run: cargo build
+
+      - name: Validate VS Code extension
+        run: |
+          node --check editors/vscode/extension.js
+          node -e '
+            const fs = require("node:fs");
+            const files = [
+              "editors/vscode/package.json",
+              "editors/vscode/language-configuration.json",
+              "editors/vscode/syntaxes/trix.tmLanguage.json",
+              "editors/vscode/snippets/trix.json",
+            ];
+            for (const f of files) {
+              JSON.parse(fs.readFileSync(f, "utf8"));
+              console.log("OK JSON:", f);
+            }
+          '
+
+      - name: Run trix check on all examples
+        run: |
+          TRIX=./target/debug/trix
+          for f in \
+            examples/calc.txr \
+            examples/v02_demo.txr \
+            examples/v03_demo.txr \
+            examples/v04_demo.txr \
+            examples/v05_demo.txr \
+            examples/v06_demo.txr \
+            examples/v07_multi/main.txr \
+            examples/v08_demo.txr \
+            examples/v09_demo.txr; do
+            echo "Checking $f"
+            "$TRIX" check "$f"
+          done
+
+      - name: Run non-interactive demos in Node.js
+        run: |
+          set -euo pipefail
+          TRIX=./target/debug/trix
+          OUT_DIR=$(mktemp -d)
+          trap 'rm -rf "$OUT_DIR" /tmp/trix_v06_demo.json' EXIT
+
+          for f in \
+            examples/v02_demo.txr \
+            examples/v03_demo.txr \
+            examples/v04_demo.txr \
+            examples/v05_demo.txr \
+            examples/v06_demo.txr \
+            examples/v07_multi/main.txr \
+            examples/v08_demo.txr; do
+            stem=$(basename "$f" .txr)
+            out="$OUT_DIR/${stem}_$(echo "$f" | tr '/.' '__').mjs"
+            echo "=== Running $f ==="
+            "$TRIX" build "$f" "$out"
+            node "$out"
+          done
+
+          echo "=== Running examples/calc.txr (10 / 2, key k) ==="
+          "$TRIX" build examples/calc.txr "$OUT_DIR/calc.mjs"
+          printf "10\n2\nk\n" | node "$OUT_DIR/calc.mjs"
+
+          echo "=== Running examples/calc.txr (10 / 0) ==="
+          printf "10\n0\n" | node "$OUT_DIR/calc.mjs"
+
+          echo "=== Running examples/v09_demo.txr against local ephemeral HTTP server ==="
+          "$TRIX" build examples/v09_demo.txr "$OUT_DIR/v09_demo.mjs"
+          node --input-type=module - "$OUT_DIR/v09_demo.mjs" <<'EOF'
+          import http from "node:http";
+          import { spawn } from "node:child_process";
+
+          const bundlePath = process.argv[2];
+
+          const server = http.createServer((req, res) => {
+            if (req.method === "GET" && req.url === "/hello") {
+              res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("hello from trix server");
+              return;
+            }
+            if (req.method === "POST" && req.url === "/echo") {
+              let body = "";
+              req.on("data", (chunk) => { body += chunk; });
+              req.on("end", () => {
+                res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+                res.end(`echo: ${body}`);
+              });
+              return;
+            }
+            if (req.method === "POST" && req.url === "/api") {
+              let body = "";
+              req.on("data", (chunk) => { body += chunk; });
+              req.on("end", () => {
+                const payload = JSON.parse(body);
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                  ok: Boolean(payload.ok),
+                  echo: String(payload.echo ?? "").toUpperCase(),
+                  count: Number(payload.count ?? 0) + 1,
+                }));
+              });
+              return;
+            }
+            if (req.url === "/boom") {
+              res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("boom");
+              return;
+            }
+            res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end("not found");
+          });
+
+          await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+          const { port } = server.address();
+          const baseUrl = `http://127.0.0.1:${port}`;
+
+          const code = await new Promise((resolve, reject) => {
+            const child = spawn("node", [bundlePath], { stdio: ["pipe", "pipe", "pipe"] });
+            let out = "";
+            let err = "";
+            child.stdout.on("data", (c) => { out += c; });
+            child.stderr.on("data", (c) => { err += c; });
+            child.on("error", reject);
+            child.on("close", (exitCode) => {
+              process.stdout.write(out);
+              if (err) process.stderr.write(err);
+              if (exitCode !== 0) {
+                reject(new Error(`v09_demo exited with code ${exitCode}`));
+                return;
+              }
+              if (!out.includes("v09_demo done")) {
+                reject(new Error("v09_demo output did not contain 'v09_demo done'"));
+                return;
+              }
+              resolve(exitCode);
+            });
+            child.stdin.end(`${baseUrl}\n`);
+          });
+
+          server.close();
+          process.exit(code ?? 0);
+          EOF

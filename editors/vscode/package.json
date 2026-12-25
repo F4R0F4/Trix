@@ -1,0 +1,55 @@
+{
+  "name": "trix-lang",
+  "displayName": "Trix Language",
+  "description": "Syntax highlighting, snippets, stdlib completion, formatting, and multi-file diagnostics for the Trix programming language (.txr).",
+  "version": "1.0.0",
+  "publisher": "trix-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:trix"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "trix",
+        "aliases": [
+          "Trix",
+          "trix"
+        ],
+        "extensions": [
+          ".txr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "trix",
+        "scopeName": "source.trix",
+        "path": "./syntaxes/trix.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "trix",
+        "path": "./snippets/trix.json"
+      }
+    ],
+    "configuration": {
+      "title": "Trix",
+      "properties": {
+        "trix.executablePath": {
+          "type": "string",
+          "default": "trix",
+          "description": "Caminho para o executável do compilador Trix (ex.: 'trix' no PATH ou '/caminho/para/target/release/trix')."
+        }
+      }
+    }
+  }
+}

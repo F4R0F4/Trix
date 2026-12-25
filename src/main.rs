@@ -1,8 +1,29 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use trix::{codegen, loader, semantic};
+use trix::{codegen, formatter, loader, semantic};
+
+fn print_help() {
+    println!(
+        "\
+trix {} - Compilador e ferramentas da linguagem Trix
+
+Uso:
+  trix build <arquivo.txr> [saida.mjs]   Compila o arquivo (e imports) em um bundle .mjs
+  trix <arquivo.txr> [saida.mjs]         Alias retrocompatível para 'trix build'
+  trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
+  trix check <arquivo.txr>               Valida sintaxe e semântica sem gerar .mjs
+  trix fmt <arquivo.txr>                 Formata o arquivo in-place
+  trix fmt --check <arquivo.txr>         Verifica formatação (exit 1 se divergir)
+  trix fmt --stdin                       Lê código de stdin e escreve formatado em stdout
+
+Opções:
+  -V, --version                          Exibe a versão da CLI
+  -h, --help                             Exibe esta ajuda",
+        env!("CARGO_PKG_VERSION")
+    );
+}
 
 fn default_output_path(input_path: &str) -> String {
     let stem = Path::new(input_path)
@@ -12,14 +33,14 @@ fn default_output_path(input_path: &str) -> String {
     format!("dist/{stem}.mjs")
 }
 
-fn compile_file(input_path: &str, output_path: &str) {
+fn load_and_analyze(input_path: &str) -> (trix::parser::ast::Program, semantic::SemanticContext) {
     // 1. Loader (grafo de imports + lexer + parser + SourceMap)
     let (program, source_map) = loader::load_program(input_path).unwrap_or_else(|e| {
         eprintln!("{}", e.message);
         std::process::exit(1);
     });
 
-    // 2. Análise semântica (símbolos + tipos + regras/ciclos em `let`)
+    // 2. Análise semântica (símbolos + tipos + pureza + retorno garantido + ciclos)
     let ctx = semantic::analyze(&program).unwrap_or_else(|errs| {
         for e in errs {
             eprintln!(
@@ -29,6 +50,12 @@ fn compile_file(input_path: &str, output_path: &str) {
         }
         std::process::exit(1);
     });
+
+    (program, ctx)
+}
+
+fn compile_file(input_path: &str, output_path: &str) {
+    let (program, ctx) = load_and_analyze(input_path);
 
     // 3. Geração de JavaScript
     let js = codegen::javascript::generate(&program, &ctx);
@@ -67,32 +94,140 @@ fn run_js(output_path: &str) -> i32 {
     status.code().unwrap_or(1)
 }
 
+fn cmd_fmt(args: &[String]) {
+    match args {
+        [flag] if flag == "--stdin" => {
+            let mut source = String::new();
+            if let Err(e) = io::stdin().read_to_string(&mut source) {
+                eprintln!("Erro ao ler stdin: {e}");
+                std::process::exit(1);
+            }
+            let formatted = formatter::format_source(&source).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                std::process::exit(1);
+            });
+            if let Err(e) = io::stdout().write_all(formatted.as_bytes()) {
+                eprintln!("Erro ao escrever stdout: {e}");
+                std::process::exit(1);
+            }
+        }
+        [flag, input_path] if flag == "--check" => {
+            let source = fs::read_to_string(input_path).unwrap_or_else(|e| {
+                eprintln!("Erro ao ler '{input_path}': {e}");
+                std::process::exit(1);
+            });
+            let formatted = formatter::format_source(&source).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                std::process::exit(1);
+            });
+            if formatted != source {
+                eprintln!("Arquivo não está formatado: {input_path}");
+                std::process::exit(1);
+            }
+        }
+        [input_path] if !input_path.starts_with('-') => {
+            let source = fs::read_to_string(input_path).unwrap_or_else(|e| {
+                eprintln!("Erro ao ler '{input_path}': {e}");
+                std::process::exit(1);
+            });
+            let formatted = formatter::format_source(&source).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                std::process::exit(1);
+            });
+            if formatted != source {
+                fs::write(input_path, formatted).unwrap_or_else(|e| {
+                    eprintln!("Erro ao escrever '{input_path}': {e}");
+                    std::process::exit(1);
+                });
+                println!("Formatado: {input_path}");
+            }
+        }
+        _ => {
+            eprintln!("Uso: trix fmt <arquivo.txr>");
+            eprintln!("     trix fmt --check <arquivo.txr>");
+            eprintln!("     trix fmt --stdin");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Uso: trix <arquivo.txr> [saida.mjs]");
+        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
         eprintln!("     trix run <arquivo.txr> [saida.mjs]");
+        eprintln!("     trix check <arquivo.txr>");
+        eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
+        eprintln!("     trix --help | --version");
         std::process::exit(1);
     }
 
-    if args[1] == "run" {
-        let Some(input_path) = args.get(2) else {
-            eprintln!("Uso: trix run <arquivo.txr> [saida.mjs]");
+    match args[1].as_str() {
+        "-V" | "--version" => {
+            println!("trix {}", env!("CARGO_PKG_VERSION"));
+        }
+        "-h" | "--help" => {
+            print_help();
+        }
+        "check" => {
+            let [input_path] = args.get(2..).unwrap_or(&[]) else {
+                eprintln!("Uso: trix check <arquivo.txr>");
+                std::process::exit(1);
+            };
+            let _ = load_and_analyze(input_path);
+            println!("OK: {input_path}");
+        }
+        "build" => {
+            let Some(input_path) = args.get(2) else {
+                eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
+                std::process::exit(1);
+            };
+            if args.len() > 4 {
+                eprintln!("Uso: trix build <arquivo.txr> [saida.mjs]");
+                std::process::exit(1);
+            }
+            let output_path = args
+                .get(3)
+                .cloned()
+                .unwrap_or_else(|| default_output_path(input_path));
+            compile_file(input_path, &output_path);
+            println!("Compilado com sucesso: {output_path}");
+        }
+        "run" => {
+            let Some(input_path) = args.get(2) else {
+                eprintln!("Uso: trix run <arquivo.txr> [saida.mjs]");
+                std::process::exit(1);
+            };
+            if args.len() > 4 {
+                eprintln!("Uso: trix run <arquivo.txr> [saida.mjs]");
+                std::process::exit(1);
+            }
+            let output_path = args
+                .get(3)
+                .cloned()
+                .unwrap_or_else(|| default_output_path(input_path));
+            compile_file(input_path, &output_path);
+            std::process::exit(run_js(&output_path));
+        }
+        "fmt" => {
+            cmd_fmt(&args[2..]);
+        }
+        flag if flag.starts_with('-') => {
+            eprintln!("Opção desconhecida: {flag}");
+            eprintln!("Use 'trix --help' para ver os comandos disponíveis.");
             std::process::exit(1);
-        };
-        let output_path = args
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| default_output_path(input_path));
-        compile_file(input_path, &output_path);
-        std::process::exit(run_js(&output_path));
+        }
+        input_path => {
+            if args.len() > 3 {
+                eprintln!("Uso: trix <arquivo.txr> [saida.mjs]");
+                std::process::exit(1);
+            }
+            let output_path = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| default_output_path(input_path));
+            compile_file(input_path, &output_path);
+            println!("Compilado com sucesso: {output_path}");
+        }
     }
-
-    let input_path = &args[1];
-    let output_path = args
-        .get(2)
-        .cloned()
-        .unwrap_or_else(|| default_output_path(input_path));
-    compile_file(input_path, &output_path);
-    println!("Compilado com sucesso: {output_path}");
 }

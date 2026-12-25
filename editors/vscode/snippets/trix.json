@@ -1,0 +1,89 @@
+{
+  "Main Block": {
+    "prefix": "main",
+    "body": [
+      "main(",
+      "  $0",
+      ")",
+      "",
+      "load:main()"
+    ],
+    "description": "Cria um bloco main() e o inicia com load:main()"
+  },
+  "Pure Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:num}: ${3:param}) -> ${4:num} (",
+      "  return ${0:param}",
+      ")"
+    ],
+    "description": "Declara uma função pura com tipo de retorno"
+  },
+  "Struct Definition": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name}(",
+      "  ${2:text}: ${3:field}",
+      "  $0",
+      ")"
+    ],
+    "description": "Declara um registro tipado (struct)"
+  },
+  "Variables Block": {
+    "prefix": "vars",
+    "body": [
+      "vars(",
+      "  ${1|num,text,char,bool,list<num>,list<text>|}: ${2:value}",
+      "  $0",
+      ")"
+    ],
+    "description": "Declara um bloco vars(...) de variáveis tipadas"
+  },
+  "For Range Loop": {
+    "prefix": "for",
+    "body": [
+      "for (${1:i} in ${2:0}..${3:10}) (",
+      "  $0",
+      ")"
+    ],
+    "description": "Loop for sobre intervalo numérico semiaberto [inicio, fim)"
+  },
+  "For-In List Loop": {
+    "prefix": "for-in",
+    "body": [
+      "for (${1:item} in ${2:items}) (",
+      "  $0",
+      ")"
+    ],
+    "description": "Loop for-in sobre uma lista tipada"
+  },
+  "While Loop": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) (",
+      "  $0",
+      ")"
+    ],
+    "description": "Loop while com condição booleana"
+  },
+  "If Block": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} then",
+      "  $0",
+      "end"
+    ],
+    "description": "Bloco condicional if / then / end"
+  },
+  "Try Catch Block": {
+    "prefix": "try",
+    "body": [
+      "try (",
+      "  $1",
+      ") catch (${2:err}) (",
+      "  $0",
+      ")"
+    ],
+    "description": "Bloco de tratamento de erros try / catch"
+  }
+}

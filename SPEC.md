@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.9`)
+# Trix Language Specification (`v1.0.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -660,9 +660,30 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.9`)
+## 8. Convenções para o Compilador (`v1.0.0`)
 
 - **Palavras reservadas (31):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.9 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
+- **Fora de escopo na v1.0.0 (planejado para `v1.1+`):** LSP completo (`tower-lsp`), listas multidimensionais (`list<list<T>>`) e interop direta com pacotes npm externos.
+
+## 9. CLI Oficial e Formatador (`v1.0.0`)
+
+### 9.1 Comandos da CLI
+- `trix build <arquivo.txr> [saida.mjs]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs`.
+- `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
+- `trix check <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou imprimindo diagnósticos multi-arquivo (`arquivo:linha:coluna` + `^~~~`).
+- `trix fmt <arquivo.txr>`: formata o arquivo in-place.
+- `trix fmt --check <arquivo.txr>`: verifica se o arquivo já está formatado; retorna `exit 1` se divergir (uso em CI).
+- `trix fmt --stdin`: lê código de `stdin` e escreve o código formatado em `stdout` (uso por editores como o VS Code sem gravar em disco).
+- `trix --version` / `-V`: exibe `trix <versão>` (via `env!("CARGO_PKG_VERSION")`).
+- `trix --help` / `-h`: exibe o resumo de uso de todos os subcomandos.
+
+### 9.2 Estratégia do Formatador (`src/formatter.rs`)
+- **Validação sintática prévia:** antes de formatar, valida o código com `Lexer` + `Parser`. Se houver erro léxico ou sintático, retorna erro sem modificar o arquivo.
+- **Formatação estrutural sensível a strings e comentários:** percorre o código linha a linha respeitando strings `'...'` (incluindo escapes `\'` e `\\`) e comentários `<>`:
+  - Indentação determinística de **2 espaços** baseada em profundidade de `(...)` e blocos `if`/`else`/`end` (mantendo `if` inline de uma linha sem aumentar indentação).
+  - Espaçamento consistente fora de strings/comentários (ex.: remove espaços à direita, normaliza espaços múltiplos entre tokens quando seguro, garante espaço após vírgula).
+  - **Preservação integral de comentários `<>`** (tanto linhas de comentário inteiras quanto comentários inline no fim da linha).
+  - Colapsa múltiplas linhas em branco consecutivas para no máximo **1 linha em branco**.
+  - Garante exatamente uma quebra de linha final `\n` e **idempotência** (`fmt(fmt(src)) == fmt(src)`).

@@ -2,53 +2,60 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-## Destaques da v0.9.0
+## Destaques da v1.0.0
 
-- **Módulos `time:` e `http:` com `AbortController`:**
-  - `time:now()` (síncrono/impuro, `() -> num`) e `time:sleep(ms)` (assíncrono/impuro, `num -> void`, com `clearTimeout` no evento `abort` para encerrar instantaneamente ao dar `kill:`).
-  - `http:get(url)`, `http:post(url, body)` (`text/plain; charset=utf-8`) e `http:postJson(url, body)` (`application/json`) usando `fetch` nativo com `{ signal: _ctrl.signal }`.
-  - Respostas HTTP 4xx/5xx lançam `Error` (`HTTP <status> <statusText>`) capturável via `try`/`catch`; integração direta com `json:stringify`/`json:parse` em `struct`.
-  - Polish de `throw` assíncrono em blocos: checagem cooperativa `if (_ctrl.signal.aborted) return;` antes de lançar quando a expressão contém chamada assíncrona.
+- **CLI oficial completa (`build`, `run`, `check`, `fmt`, `--version`, `--help`):**
+  - `trix build <arquivo.txr> [saida.mjs]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs]`): compila projetos de arquivo único ou multi-arquivo em um único bundle `.mjs`.
+  - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle com Node.js (fallback para Bun).
+  - `trix check <arquivo.txr>`: valida sintaxe e semântica multi-arquivo sem gerar `.mjs`.
+  - `trix fmt <arquivo.txr>` / `--check` / `--stdin`: formatador determinístico e idempotente que valida a sintaxe antes de formatar e preserva integralmente comentários `<>`.
+- **Extensão oficial para VS Code (`editors/vscode/`):**
+  - Realce de sintaxe (TextMate), configuração de linguagem (`<>`, `()`, `[]`, `''`), snippets, formatação via `trix fmt --stdin`, autocomplete contextual para módulos (`:`) e diagnósticos multi-arquivo via `trix check`.
+- **CI automatizado (`.github/workflows/ci.yml`):**
+  - GitHub Actions com Rust stable + Node.js 22 rodando `RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e regressão de todos os exemplos no Node.js.
+- **Biblioteca Padrão (Stdlib) completa e tipada:**
+  - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `math:`, `text:` e `json:` (sem `any`, com validação recursiva de schema em `json:parse`).
+  - **Impuros** (proibidos em `fn` e `let`, com `AbortController` nas operações assíncronas): `console:`, `file:` (`node:fs/promises`), `time:` (`time:now()` síncrono e `time:sleep(ms)` cancelável) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo).
 - **Tratamento de erros (`try` / `catch` / `throw`):**
-  - Captura segura e tipada de erros customizados (`throw 'mensagem'`) e exceções de runtime (`RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse` e falhas de `file:` em blocos).
-  - Variável `err` do `catch (err)` com tipo `text`, escopo local, somente-leitura e sem shadowing.
-  - Suporte completo em blocos e funções puras `fn` (incluindo análise de retorno garantido) e proteção cooperativa com `AbortController` em blocos (`if (_ctrl.signal.aborted) return;` no `catch` e após `while` com condição assíncrona).
-- **Módulos e múltiplos arquivos (`import`) com bundle único `.mjs`:**
-  - Sintaxe de topo `import './math_utils.txr'` / `import './models/user.txr'` com resolução relativa ao arquivo atual.
-  - Suporte a imports transitivos e grafos em diamante deduplicados por caminho canônico (cada arquivo entra uma única vez no bundle final `dist/<nome>.mjs`).
-  - Detecção estática de ciclos entre arquivos (`a.txr -> b.txr -> a.txr`) e proibição de instruções executáveis de topo em arquivos importados.
-  - Compartilhamento de `struct`, `fn`, blocos nomeados e `vars(...)` globais entre arquivos.
-- **Diagnósticos multi-arquivo (`SourceMap`):**
-  - Erros léxicos, sintáticos e semânticos apontam o arquivo `.txr` exato com `{arquivo}:{linha}:{coluna}` e trecho destacado com `^~~~`.
-- **Biblioteca Padrão (Stdlib) tipada (`math:`, `text:`, `json:`, `file:`, `time:`, `http:`):**
-  - `math:`, `text:` e `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`).
-  - `file:`, `time:` e `http:` (impuros; com `await` + `AbortController` em blocos, exceto `time:now()` síncrono).
-- **Registros tipados (`struct`) e listas tipadas 1D (`list<T>`):**
-  - Construtores nomeados `User(name = 'Ana', age = 25)` e padrão `User()`, acesso/mutação encadeada de campos (`.`), `list<Struct>`, indexação segura (`RangeError`) e `for (item in lista)`.
-- **Reatividade nativa, blocos e funções puras (`fn`):**
-  - `attribute:` imediato, `let (expressao = destino)` lazy/reativo com detecção de ciclos, blocos `nome( ... )` com `load:`/`kill:` (`AbortController`) e funções puras `fn`/`return` com recursão e retorno garantido.
+  - Captura segura e tipada (`err: text`) em blocos e funções puras `fn`, cobrindo `throw`, `RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse`, falhas de `file:` e erros HTTP 4xx/5xx, com proteção cooperativa de `AbortController`.
+- **Módulos multi-arquivo (`import`) e diagnósticos `SourceMap`:**
+  - Imports transitivos e em diamante deduplicados por caminho canônico, detecção de ciclos, bundle único `.mjs` e diagnósticos precisos `{arquivo}:{linha}:{coluna}` + `^~~~`.
+- **Registros tipados (`struct`), listas 1D (`list<T>`), reatividade nativa e funções puras (`fn`):**
+  - Construtores nomeados e padrão, acesso/escrita encadeada de campos (`.`), `attribute:` imediato, `let (expressao = destino)` lazy/reativo com detecção de ciclos, blocos `nome( ... )` com `load:`/`kill:` (`AbortController`) e funções puras `fn`/`return` com recursão e retorno garantido.
 
 ## Requisitos e Build
 
 - [Rust](https://www.rust-lang.org/) (Edition 2021)
-- [Node.js](https://nodejs.org/) (ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
+- [Node.js](https://nodejs.org/) (v18+ recomendado, ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
 
 ```bash
 # Compilar o compilador em modo release
 cargo build --release
 
-# Executar toda a suíte de testes
-cargo test
+# Executar toda a suíte de testes (com warnings como erro)
+RUSTFLAGS="-D warnings" cargo test
 ```
 
 ## Uso da CLI
 
-Você pode compilar um arquivo `.txr` (ou um projeto multi-arquivo com `import`) para um único `.mjs` ou compilar e executar diretamente com `trix run`:
-
 ```bash
-# Apenas compilar (gera dist/<nome>.mjs por padrão)
-cargo run -- examples/v07_multi/main.txr
-cargo run -- examples/calc.txr dist/meu_calc.mjs
+# Versão e ajuda
+cargo run -- --version
+cargo run -- --help
+
+# Compilar (gera dist/<nome>.mjs por padrão)
+cargo run -- build examples/v07_multi/main.txr
+cargo run -- build examples/calc.txr dist/meu_calc.mjs
+# Alias retrocompatível:
+cargo run -- examples/calc.txr
+
+# Validar sem gerar .mjs
+cargo run -- check examples/v07_multi/main.txr
+
+# Formatar código
+cargo run -- fmt examples/calc.txr
+cargo run -- fmt --check examples/calc.txr
+printf "main(\nconsole:printLine('ok')\n)\n" | cargo run -- fmt --stdin
 
 # Compilar e executar imediatamente (usa node, com fallback para bun)
 cargo run -- run examples/v09_demo.txr
@@ -60,7 +67,11 @@ cargo run -- run examples/v04_demo.txr
 cargo run -- run examples/v03_demo.txr
 ```
 
-## Exemplo Rápido (`time:` / `http:` / `try` / `catch` — `v0.9.0`)
+## Extensão VS Code
+
+A extensão oficial está em [`editors/vscode/`](./editors/vscode/) com zero dependências npm. Consulte [`editors/vscode/README.md`](./editors/vscode/README.md) para instruções de instalação via symlink, configuração de `trix.executablePath` e empacotamento com `vsce package`.
+
+## Exemplo Rápido (`time:` / `http:` / `try` / `catch`)
 
 ```trix
 struct ApiReply(
@@ -91,6 +102,9 @@ load:main()
 ## Documentação e Exemplos
 
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
+- **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
+- **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
+- **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
   - [examples/v09_demo.txr](./examples/v09_demo.txr) — módulos `time:` e `http:` (`time:now`, `time:sleep`, `http:get`, `http:post`, `http:postJson` + `json:parse` em `struct` e captura de HTTP 404/500 via `try`/`catch`)
   - [examples/v08_demo.txr](./examples/v08_demo.txr) — tratamento de erros (`try`/`catch`/`throw`) capturando erro customizado em `fn`, `RangeError` de `list:`, `TypeError` de `json:parse` e falha de `file:read`
