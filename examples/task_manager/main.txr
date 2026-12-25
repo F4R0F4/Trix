@@ -1,0 +1,101 @@
+<> Gerenciador de Tarefas CLI (dogfooding real da Trix v1.0.0)
+import './models.txr'
+import './storage.txr'
+
+vars(
+  num: totalTasks, doneTasks, pendingTasks, option, targetId
+  bool: running
+)
+
+listTasks(
+  vars(
+    Task: item
+    text: badge
+  )
+  console:printLine('--- Tarefas (total=' totalTasks ', concluidas=' doneTasks ', pendentes=' pendingTasks ') ---')
+  if totalTasks == 0 then
+    console:printLine('(nenhuma tarefa cadastrada)')
+  else
+    for (i in 0..totalTasks) (
+      attribute:item = tasks[i]
+      attribute:badge = formatBadge(item.done)
+      console:printLine('#' item.id ' ' badge ' ' item.title)
+    )
+  end
+)
+
+addTask(
+  vars(
+    text: rawTitle, cleanTitle
+    num: newId
+  )
+  attribute:rawTitle = console:read('Título da tarefa: ')
+  try (
+    attribute:cleanTitle = validateTitle(rawTitle)
+    attribute:newId = nextTaskId(tasks)
+    list:push(tasks, Task(id = newId, title = cleanTitle, done = false))
+    load:saveTasks()
+    console:printLine('Tarefa #' newId ' adicionada: ' cleanTitle)
+  ) catch (err) (
+    console:printLine('Erro: ' err)
+  )
+)
+
+completeTask(
+  vars(
+    num: idx
+  )
+  attribute:targetId = console:readNum('ID da tarefa para concluir: ')
+  attribute:idx = findIndexById(tasks, targetId)
+  if idx < 0 then
+    console:printLine('Tarefa #' targetId ' não encontrada.')
+  else
+    attribute:tasks[idx].done = true
+    load:saveTasks()
+    console:printLine('Tarefa #' targetId ' marcada como concluída.')
+  end
+)
+
+menu(
+  attribute:running = true
+  while (running) (
+    console:printLine('')
+    console:printLine('1) Listar  2) Adicionar  3) Concluir  4) Sair')
+    attribute:option = console:readNum('Opção: ')
+    if option == 1 then
+      load:listTasks()
+    else
+      if option == 2 then
+        load:addTask()
+      else
+        if option == 3 then
+          load:completeTask()
+        else
+          if option == 4 then
+            console:printLine('Saindo... (total=' totalTasks ', concluidas=' doneTasks ', pendentes=' pendingTasks ')')
+            attribute:running = false | kill:menu()
+          else
+            console:printLine('Opção inválida.')
+          end
+        end
+      end
+    end
+  )
+)
+
+main(
+  let (list:len(tasks) = totalTasks)
+  let (countDone(tasks) = doneTasks)
+  let (countPending(tasks) = pendingTasks)
+
+  attribute:dbPath = console:read('Arquivo JSON (Enter = /tmp/trix_tasks.json): ')
+  if text:len(dbPath) == 0 then
+    attribute:dbPath = '/tmp/trix_tasks.json'
+  end
+
+  load:loadTasks()
+  console:printLine('Carregadas ' totalTasks ' tarefa(s) de ' dbPath)
+  load:menu()
+)
+
+load:main()

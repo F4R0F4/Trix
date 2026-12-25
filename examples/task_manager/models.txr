@@ -1,0 +1,64 @@
+<> Modelos e funções puras do Gerenciador de Tarefas (Trix v1.0.0)
+struct Task(
+  num: id
+  text: title
+  bool: done
+)
+
+fn validateTitle(text: raw) -> text (
+  vars(
+    text: cleaned
+  )
+  attribute:cleaned = text:trim(raw)
+  if text:len(cleaned) == 0 then throw 'Título não pode ser vazio'
+  return cleaned
+)
+
+fn countDone(list<Task>: items) -> num (
+  vars(
+    num: total
+  )
+  for (item in items) (
+    if item.done == true then
+      attribute:total = total + 1
+    end
+  )
+  return total
+)
+
+fn countPending(list<Task>: items) -> num (
+  return list:len(items) - countDone(items)
+)
+
+fn nextTaskId(list<Task>: items) -> num (
+  vars(
+    num: maxId
+  )
+  for (item in items) (
+    if item.id > maxId then
+      attribute:maxId = item.id
+    end
+  )
+  return maxId + 1
+)
+
+fn findIndexById(list<Task>: items, num: searchId) -> num (
+  vars(
+    num: n
+    Task: current
+  )
+  attribute:n = list:len(items)
+  for (i in 0..n) (
+    attribute:current = items[i]
+    if current.id == searchId then return i
+  )
+  return -1
+)
+
+fn formatBadge(bool: isDone) -> text (
+  if isDone == true then
+    return '[x]'
+  else
+    return '[ ]'
+  end
+)

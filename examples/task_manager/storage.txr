@@ -1,0 +1,36 @@
+<> Persistência JSON em disco do Gerenciador de Tarefas
+import './models.txr'
+
+vars(
+  text: dbPath
+  list<Task>: tasks
+)
+
+loadTasks(
+  vars(
+    text: raw
+  )
+  try (
+    if file:exists(dbPath) then
+      attribute:raw = file:read(dbPath)
+      if text:len(text:trim(raw)) > 0 then
+        attribute:tasks = json:parse(raw)
+      else
+        attribute:tasks = []
+      end
+    else
+      attribute:tasks = []
+    end
+  ) catch (err) (
+    console:printLine('Aviso: falha ao carregar tarefas (' err '). Iniciando lista vazia.')
+    attribute:tasks = []
+  )
+)
+
+saveTasks(
+  try (
+    file:write(dbPath, json:stringify(tasks))
+  ) catch (err) (
+    console:printLine('Erro ao salvar tarefas em ' dbPath ': ' err)
+  )
+)

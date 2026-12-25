@@ -103,6 +103,19 @@ main(
 load:main()
 ```
 
+## Showcase: Gerenciador de Tarefas CLI (`examples/task_manager/`)
+
+Aplicação real multi-arquivo escrita 100% em Trix combinando `import`, `struct Task`, `list<Task>`, funções puras com `throw`, persistência JSON (`file:` + `json:` + `try`/`catch`), fórmulas reativas `let` (`totalTasks`, `doneTasks`, `pendingTasks`) e menu interativo com `while` e `load:`/`kill:`:
+
+- [`models.txr`](./examples/task_manager/models.txr) — `struct Task` e funções puras (`validateTitle`, `countDone`, `countPending`, `nextTaskId`, `findIndexById`, `formatBadge`)
+- [`storage.txr`](./examples/task_manager/storage.txr) — leitura e gravação segura em disco (JSON)
+- [`main.txr`](./examples/task_manager/main.txr) — fórmulas reativas `let` e menu interativo
+
+```bash
+trix check examples/task_manager/main.txr
+trix run examples/task_manager/main.txr
+```
+
 ## Documentação e Exemplos
 
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
@@ -110,6 +123,7 @@ load:main()
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/task_manager/main.txr](./examples/task_manager/main.txr) — Gerenciador de Tarefas CLI multi-arquivo (`struct`, `list<Task>`, `fn` puras, `file:` + `json:`, `try`/`catch`, `let` reativo e menu interativo)
   - [examples/v09_demo.txr](./examples/v09_demo.txr) — módulos `time:` e `http:` (`time:now`, `time:sleep`, `http:get`, `http:post`, `http:postJson` + `json:parse` em `struct` e captura de HTTP 404/500 via `try`/`catch`)
   - [examples/v08_demo.txr](./examples/v08_demo.txr) — tratamento de erros (`try`/`catch`/`throw`) capturando erro customizado em `fn`, `RangeError` de `list:`, `TypeError` de `json:parse` e falha de `file:read`
   - [examples/v07_multi/main.txr](./examples/v07_multi/main.txr) — projeto multi-arquivo (`import` transitivo, diamante deduplicado, `struct`, `fn`, bloco nomeado e `vars` compartilhados em bundle único `.mjs`)
