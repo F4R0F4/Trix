@@ -11,6 +11,15 @@
   "categories": [
     "Programming Languages"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax highlighting, ícone, snippets, autocomplete e execução do binário configurado pelo usuário funcionam em workspaces não confiáveis; sobrescrever trix.executablePath pelo workspace exige confiança.",
+      "restrictedConfigurations": [
+        "trix.executablePath"
+      ]
+    }
+  },
   "activationEvents": [
     "onLanguage:trix"
   ],
