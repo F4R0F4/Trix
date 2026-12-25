@@ -1,0 +1,16 @@
+<> Modelo de usuário em subdiretório (fecha o diamante importando ../common.txr)
+import '../common.txr'
+
+struct User(
+  text: name
+  num: score
+  list<Tag>: tags
+)
+
+fn makeUser(text: rawName, num: baseScore) -> User (
+  return User(
+    name = normalizeLabel(rawName),
+    score = baseScore,
+    tags = [Tag(name = 'core', weight = 2), Tag(name = 'multi', weight = 3)]
+  )
+)

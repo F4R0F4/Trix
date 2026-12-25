@@ -232,7 +232,7 @@ impl SymbolTable {
                         );
                     }
                 }
-                TopLevelItem::Stmt(_) => {}
+                TopLevelItem::Stmt(_) | TopLevelItem::Import { .. } => {}
             }
         }
 
@@ -260,7 +260,7 @@ impl SymbolTable {
                     }
                     validate_type_exists(&f.return_type, f.span, &table.structs, &mut errors);
                 }
-                TopLevelItem::Stmt(_) => {}
+                TopLevelItem::Stmt(_) | TopLevelItem::Import { .. } => {}
             }
         }
 

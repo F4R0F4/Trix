@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use trix::{codegen, diagnostics, lexer, parser, semantic};
+use trix::{codegen, loader, semantic};
 
 fn default_output_path(input_path: &str) -> String {
     let stem = Path::new(input_path)
@@ -13,43 +13,24 @@ fn default_output_path(input_path: &str) -> String {
 }
 
 fn compile_file(input_path: &str, output_path: &str) {
-    let source = fs::read_to_string(input_path).unwrap_or_else(|e| {
-        eprintln!("Erro ao ler '{input_path}': {e}");
+    // 1. Loader (grafo de imports + lexer + parser + SourceMap)
+    let (program, source_map) = loader::load_program(input_path).unwrap_or_else(|e| {
+        eprintln!("{}", e.message);
         std::process::exit(1);
     });
 
-    // 1. Lexer
-    let tokens = lexer::Lexer::new(&source).tokenize().unwrap_or_else(|e| {
-        eprintln!(
-            "{}",
-            diagnostics::format_diagnostic("Erro léxico", &source, e.span, &e.message)
-        );
-        std::process::exit(1);
-    });
-
-    // 2. Parser
-    let program = parser::parser::Parser::new(tokens)
-        .parse_program()
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "{}",
-                diagnostics::format_diagnostic("Erro sintático", &source, e.span, &e.message)
-            );
-            std::process::exit(1);
-        });
-
-    // 3. Análise semântica (símbolos + tipos + regras/ciclos em `let`)
+    // 2. Análise semântica (símbolos + tipos + regras/ciclos em `let`)
     let ctx = semantic::analyze(&program).unwrap_or_else(|errs| {
         for e in errs {
             eprintln!(
                 "{}",
-                diagnostics::format_diagnostic("Erro semântico", &source, e.span, &e.message)
+                source_map.format_diagnostic("Erro semântico", e.span, &e.message)
             );
         }
         std::process::exit(1);
     });
 
-    // 4. Geração de JavaScript
+    // 3. Geração de JavaScript
     let js = codegen::javascript::generate(&program, &ctx);
 
     if let Some(parent) = Path::new(output_path).parent() {

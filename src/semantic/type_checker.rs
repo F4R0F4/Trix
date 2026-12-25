@@ -20,7 +20,9 @@ pub fn check_program(
 
     for item in &program.items {
         match item {
-            TopLevelItem::VarsBlock(_) | TopLevelItem::StructDef(_) => {}
+            TopLevelItem::VarsBlock(_)
+            | TopLevelItem::StructDef(_)
+            | TopLevelItem::Import { .. } => {}
             TopLevelItem::FnDef(f) => {
                 let mut locals: HashMap<String, LocalVarInfo> = HashMap::new();
                 for param in &f.params {

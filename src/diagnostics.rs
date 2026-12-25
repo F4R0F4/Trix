@@ -26,6 +26,27 @@ pub fn span_to_line_col(source: &str, byte_offset: usize) -> (usize, usize) {
 
 /// Formata um diagnóstico legível com `linha:coluna`, trecho de código e marcador `^~~~`.
 pub fn format_diagnostic(kind: &str, source: &str, span: Span, message: &str) -> String {
+    format_diagnostic_with_location(kind, None, source, span, message)
+}
+
+/// Formata um diagnóstico legível com `{file_path}:{linha}:{coluna}`, trecho de código e marcador `^~~~`.
+pub fn format_diagnostic_in_file(
+    kind: &str,
+    file_path: &str,
+    source: &str,
+    span: Span,
+    message: &str,
+) -> String {
+    format_diagnostic_with_location(kind, Some(file_path), source, span, message)
+}
+
+fn format_diagnostic_with_location(
+    kind: &str,
+    file_path: Option<&str>,
+    source: &str,
+    span: Span,
+    message: &str,
+) -> String {
     let start = clamp_to_char_boundary(source, span.start);
     let end = clamp_to_char_boundary(source, span.end).max(start);
     let (line, col) = span_to_line_col(source, start);
@@ -51,8 +72,13 @@ pub fn format_diagnostic(kind: &str, source: &str, span: Span, message: &str) ->
     let spaces = " ".repeat(col.saturating_sub(1));
     let marker = format!("^{}", "~".repeat(width - 1));
 
+    let location = match file_path {
+        Some(path) => format!("{path}:{line}:{col}"),
+        None => format!("{line}:{col}"),
+    };
+
     format!(
-        "{kind} em {line}:{col}: {message}\n  {line_num} | {line_text}\n  {pad} | {spaces}{marker}"
+        "{kind} em {location}: {message}\n  {line_num} | {line_text}\n  {pad} | {spaces}{marker}"
     )
 }
 

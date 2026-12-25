@@ -25,6 +25,7 @@ impl Parser {
 
         while !self.is_eof() {
             match self.peek_kind() {
+                TokenKind::Import => items.push(self.parse_import()?),
                 TokenKind::Vars => items.push(TopLevelItem::VarsBlock(self.parse_vars_block()?)),
                 TokenKind::Struct => {
                     items.push(TopLevelItem::StructDef(self.parse_struct_def()?))
@@ -41,6 +42,33 @@ impl Parser {
         }
 
         Ok(Program { items })
+    }
+
+    // import './caminho.txr'
+    fn parse_import(&mut self) -> Result<TopLevelItem, ParseError> {
+        let start = self.expect(&TokenKind::Import, "Esperado 'import'")?.span.start;
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::StringLit(path) => {
+                self.advance();
+                Ok(TopLevelItem::Import {
+                    path,
+                    span: Span {
+                        start,
+                        end: tok.span.end,
+                    },
+                })
+            }
+            other => Err(ParseError {
+                message: format!(
+                    "Esperado caminho em string após 'import' (encontrado {:?})",
+                    other
+                ),
+                span: tok.span,
+                line: tok.line,
+                col: tok.col,
+            }),
+        }
     }
 
     // vars( num: \n v1, \n v2 ... )

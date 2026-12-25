@@ -53,7 +53,10 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
         match item {
             TopLevelItem::Block(b) => collect_formulas(&b.body, &mut formulas),
             TopLevelItem::Stmt(s) => collect_formula_stmt(s, &mut formulas),
-            TopLevelItem::VarsBlock(_) | TopLevelItem::FnDef(_) | TopLevelItem::StructDef(_) => {}
+            TopLevelItem::VarsBlock(_)
+            | TopLevelItem::FnDef(_)
+            | TopLevelItem::StructDef(_)
+            | TopLevelItem::Import { .. } => {}
         }
     }
     let empty_locals = HashSet::new();

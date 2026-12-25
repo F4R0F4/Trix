@@ -735,3 +735,33 @@ main(
                 )
     ));
 }
+
+#[test]
+fn parses_import_statements() {
+    let src = r#"
+import './math_utils.txr'
+import './models/user.txr'
+
+main(
+  console:printLine('ok')
+)
+load:main()
+"#;
+    let prog = parse(src).expect("import statements devem fazer parse sem erros");
+    assert_eq!(prog.items.len(), 4);
+
+    assert!(matches!(
+        &prog.items[0],
+        TopLevelItem::Import { path, .. } if path == "./math_utils.txr"
+    ));
+    assert!(matches!(
+        &prog.items[1],
+        TopLevelItem::Import { path, .. } if path == "./models/user.txr"
+    ));
+    assert!(matches!(&prog.items[2], TopLevelItem::Block(b) if b.name == "main"));
+    assert!(matches!(&prog.items[3], TopLevelItem::Stmt(Stmt::Load { target, .. }) if target == "main"));
+
+    // import dentro de bloco deve falhar
+    let invalid = "main(\n  import './a.txr'\n)";
+    assert!(parse(invalid).is_err());
+}

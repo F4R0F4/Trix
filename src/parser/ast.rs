@@ -7,6 +7,7 @@ pub struct Program {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TopLevelItem {
+    Import { path: String, span: Span },
     VarsBlock(Vec<VarDecl>),
     StructDef(StructDef),
     Block(BlockDef),

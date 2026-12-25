@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.6`)
+# Trix Language Specification (`v0.7`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -109,6 +109,48 @@ main(
   attribute:v1 = 10
   attribute:v2 = 5
   console:printLine('sum=' sum ', 5!=' (factorial(5)))
+)
+
+load:main()
+```
+
+### 1.3 Módulos e Múltiplos Arquivos (`import`) (`v0.7`)
+
+A Trix `v0.7` permite dividir programas em múltiplos arquivos `.txr`, empacotando tudo em um **único bundle `.mjs`** na compilação:
+
+- **Sintaxe (apenas nível superior):**
+  ```trix
+  import './math_utils.txr'
+  import './models/user.txr'
+  ```
+  - O caminho deve ser uma string relativa ao arquivo que declara o `import`.
+  - `import` é proibido dentro de blocos, `fn`, `if` ou loops.
+- **Importação transitiva e deduplicação:**
+  - Suporta cadeias transitivas (`main.txr` -> `a.txr` -> `common.txr`).
+  - Grafos em diamante (`main.txr` -> `a.txr`, `b.txr` -> `common.txr`) deduplicam automaticamente usando o caminho canônico: cada arquivo é carregado e incluído no bundle **uma única vez**.
+- **Detecção de ciclos entre arquivos:**
+  - Dependências circulares (ex.: `a.txr -> b.txr -> a.txr`) geram erro de compilação explícito exibindo a cadeia do ciclo.
+- **Símbolos compartilhados e colisões:**
+  - Arquivos importados compartilham `struct`, `fn`, blocos nomeados e `vars(...)` globais no programa unificado.
+  - Nomes duplicados ou colisões entre arquivos geram erro semântico indicando o arquivo correspondente.
+- **Regra para instruções de topo:**
+  - Instruções executáveis de topo (ex.: `load:main()`, `attribute:`, `console:printLine(...)`) são **proibidas em arquivos importados** (erro de compilação). Apenas o arquivo de entrada pode executar instruções de topo, garantindo importações sem efeitos colaterais.
+- **Emissão JS (bundle único):**
+  - O loader resolve os imports em ordem topológica (dependências antes do arquivo de entrada) e mescla as declarações em uma única AST, gerando um único arquivo `.mjs` autocontido (`dist/<stem>.mjs`).
+- **Diagnósticos multi-arquivo:**
+  - Erros léxicos, sintáticos e semânticos em arquivos importados exibem o caminho do arquivo `.txr` além de `linha:coluna` e trecho `^~~~`.
+
+```trix
+<> math_utils.txr
+fn square(num: x) -> num (
+  return x * x
+)
+
+<> main.txr
+import './math_utils.txr'
+
+main(
+  console:printLine('5^2 = ' (square(5)))
 )
 
 load:main()
@@ -533,9 +575,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.6`)
+## 8. Convenções para o Compilador (`v0.7`)
 
-- **Palavras reservadas (27):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Palavras reservadas (28):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json` e `file` são nomes de módulo, não palavras reservadas; `text` e `list` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
-- **Ordem de fases:** `Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.6 (planejado para versões futuras):** múltiplos arquivos / `import` (`v0.7`), listas multidimensionais (`list<list<T>>`) e tratamento de exceções customizado.
+- **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
+- **Fora de escopo na v0.7 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), tratamento de exceções customizado e interop direta com pacotes npm externos.

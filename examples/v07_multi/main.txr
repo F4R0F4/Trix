@@ -1,0 +1,23 @@
+<> Ponto de entrada da demo multi-arquivo (Trix v0.7.0)
+<> Demonstra: import transitivo, diamante deduplicado, struct, fn, bloco nomeado e vars compartilhados
+import './math_utils.txr'
+import './models/user.txr'
+
+vars(
+  User: currentUser
+  num: finalScore
+)
+
+main(
+  let (currentUser.score + square(sumTagWeights(currentUser.tags)) = finalScore)
+
+  load:recordOp('  init user  ')
+  attribute:currentUser = makeUser('  ana silva  ', 10)
+
+  load:recordOp('  add bonus tag  ')
+  list:push(currentUser.tags, Tag(name = 'bundle', weight = 1))
+
+  console:printLine('user=' (currentUser.name) ', tags=' (list:len(currentUser.tags)) ', finalScore=' finalScore ', ops=' totalOps)
+)
+
+load:main()

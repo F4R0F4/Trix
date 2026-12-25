@@ -1,0 +1,14 @@
+<> Módulo compartilhado (base do grafo em diamante)
+
+struct Tag(
+  text: name
+  num: weight
+)
+
+vars(
+  num: totalOps
+)
+
+fn normalizeLabel(text: raw) -> text (
+  return text:upper(text:trim(raw))
+)

@@ -1,0 +1,21 @@
+<> Utilitários matemáticos e bloco nomeado compartilhado
+import './common.txr'
+
+fn square(num: x) -> num (
+  return x * x
+)
+
+fn sumTagWeights(list<Tag>: tags) -> num (
+  vars(
+    num: acc
+  )
+  for (t in tags) (
+    attribute:acc = acc + t.weight
+  )
+  return acc
+)
+
+recordOp(text: label)(
+  attribute:totalOps = totalOps + 1
+  console:printLine('[op #' totalOps '] ' (normalizeLabel(label)))
+)

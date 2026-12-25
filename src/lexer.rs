@@ -30,6 +30,7 @@ pub enum TokenKind {
     Continue,
     Fn,
     Return,
+    Import,
     Load,
     Kill,
     True,
@@ -89,15 +90,21 @@ pub struct LexError {
 
 pub struct Lexer<'a> {
     source: &'a str,
-    pos: usize, // offset em bytes UTF-8
+    base_offset: usize,
+    pos: usize, // offset em bytes UTF-8 relativo a `source`
     line: usize,
     col: usize, // coluna visual (em caracteres)
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(source: &'a str) -> Self {
+        Self::new_with_offset(source, 0)
+    }
+
+    pub fn new_with_offset(source: &'a str, base_offset: usize) -> Self {
         Self {
             source,
+            base_offset,
             pos: 0,
             line: 1,
             col: 1,
@@ -178,10 +185,7 @@ impl<'a> Lexer<'a> {
                     } else {
                         return Err(LexError {
                             message: "Caractere inesperado '!' (esperado '!=')".to_string(),
-                            span: Span {
-                                start,
-                                end: self.pos,
-                            },
+                            span: self.make_span(start, self.pos),
                             line,
                             col,
                         });
@@ -291,6 +295,7 @@ impl<'a> Lexer<'a> {
                         "continue" => TokenKind::Continue,
                         "fn" => TokenKind::Fn,
                         "return" => TokenKind::Return,
+                        "import" => TokenKind::Import,
                         "load" => TokenKind::Load,
                         "kill" => TokenKind::Kill,
                         "true" => TokenKind::True,
@@ -304,10 +309,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     return Err(LexError {
                         message: format!("Caractere inválido: '{other}'"),
-                        span: Span {
-                            start,
-                            end: self.pos,
-                        },
+                        span: self.make_span(start, self.pos),
                         line,
                         col,
                     });
@@ -317,10 +319,7 @@ impl<'a> Lexer<'a> {
 
         tokens.push(Token {
             kind: TokenKind::Eof,
-            span: Span {
-                start: self.pos,
-                end: self.pos,
-            },
+            span: self.make_span(self.pos, self.pos),
             line: self.line,
             col: self.col,
         });
@@ -328,13 +327,17 @@ impl<'a> Lexer<'a> {
         Ok(tokens)
     }
 
+    fn make_span(&self, start: usize, end: usize) -> Span {
+        Span {
+            start: self.base_offset + start,
+            end: self.base_offset + end,
+        }
+    }
+
     fn make_token(&self, kind: TokenKind, start: usize, line: usize, col: usize) -> Token {
         Token {
             kind,
-            span: Span {
-                start,
-                end: self.pos,
-            },
+            span: self.make_span(start, self.pos),
             line,
             col,
         }
@@ -376,10 +379,7 @@ impl<'a> Lexer<'a> {
                 return Err(LexError {
                     message: "Quebra de linha literal não permitida em string (use '\\n')"
                         .to_string(),
-                    span: Span {
-                        start,
-                        end: self.pos,
-                    },
+                    span: self.make_span(start, self.pos),
                     line: self.line,
                     col: self.col,
                 });
@@ -400,10 +400,7 @@ impl<'a> Lexer<'a> {
                     Some(other) => {
                         return Err(LexError {
                             message: format!("Escape desconhecido: '\\{other}'"),
-                            span: Span {
-                                start: esc_start,
-                                end: self.pos,
-                            },
+                            span: self.make_span(esc_start, self.pos),
                             line: esc_line,
                             col: esc_col,
                         });
@@ -411,10 +408,7 @@ impl<'a> Lexer<'a> {
                     None => {
                         return Err(LexError {
                             message: "Escape incompleto no fim da string".to_string(),
-                            span: Span {
-                                start: esc_start,
-                                end: self.pos,
-                            },
+                            span: self.make_span(esc_start, self.pos),
                             line: esc_line,
                             col: esc_col,
                         });
@@ -429,10 +423,7 @@ impl<'a> Lexer<'a> {
                 "String não fechada (aberta em {}:{}, EOF em {}:{})",
                 start_line, start_col, self.line, self.col
             ),
-            span: Span {
-                start,
-                end: self.pos,
-            },
+            span: self.make_span(start, self.pos),
             line: start_line,
             col: start_col,
         })
@@ -460,10 +451,7 @@ impl<'a> Lexer<'a> {
                     return Err(LexError {
                         message: "Número decimal incompleto (esperado dígito após '.')"
                             .to_string(),
-                        span: Span {
-                            start,
-                            end: self.pos,
-                        },
+                        span: self.make_span(start, self.pos),
                         line: start_line,
                         col: start_col,
                     });
@@ -479,10 +467,7 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 return Err(LexError {
                     message: "Número inválido: múltiplos pontos decimais".to_string(),
-                    span: Span {
-                        start,
-                        end: self.pos,
-                    },
+                    span: self.make_span(start, self.pos),
                     line: start_line,
                     col: start_col,
                 });
@@ -494,10 +479,7 @@ impl<'a> Lexer<'a> {
         let raw = &self.source[start..self.pos];
         raw.parse::<f64>().map_err(|_| LexError {
             message: format!("Número inválido: '{raw}'"),
-            span: Span {
-                start,
-                end: self.pos,
-            },
+            span: self.make_span(start, self.pos),
             line: start_line,
             col: start_col,
         })
@@ -729,5 +711,21 @@ mod tests {
                 TokenKind::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn import_token_and_base_offset() {
+        let src = "import './utils.txr'";
+        let base = 100;
+        let tokens = Lexer::new_with_offset(src, base).tokenize().unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Import);
+        assert_eq!(tokens[0].span, Span { start: 100, end: 106 });
+        assert_eq!(tokens[1].kind, TokenKind::StringLit("./utils.txr".into()));
+        assert_eq!(tokens[1].span, Span { start: 107, end: 120 });
+        assert_eq!(tokens[2].kind, TokenKind::Eof);
+        assert_eq!(tokens[2].span, Span { start: 120, end: 120 });
+
+        let err = Lexer::new_with_offset("  @", base).tokenize().unwrap_err();
+        assert_eq!(err.span, Span { start: 102, end: 103 });
     }
 }
