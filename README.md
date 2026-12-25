@@ -1,3 +1,5 @@
+<img src="assets/trix-logo.png" alt="Trix Logo" width="96" align="right" />
+
 # Trix (`.txr`)
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.

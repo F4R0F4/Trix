@@ -4,6 +4,7 @@
   "description": "Syntax highlighting, snippets, stdlib completion, formatting, and multi-file diagnostics for the Trix programming language (.txr).",
   "version": "1.0.0",
   "publisher": "trix-lang",
+  "icon": "icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -25,6 +26,10 @@
         "extensions": [
           ".txr"
         ],
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        },
         "configuration": "./language-configuration.json"
       }
     ],
