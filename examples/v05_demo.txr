@@ -1,0 +1,73 @@
+<> Demonstração completa da Trix v0.5: registros tipados (struct), acesso/escrita de campos, list<Struct>, fn pura e let reativo
+
+struct Profile(
+  text: role
+  list<text>: tags
+)
+
+struct User(
+  text: name
+  num: age
+  bool: active
+  Profile: profile
+)
+
+fn promote(User: u, text: newRole) -> User (
+  vars(
+    User: updated
+  )
+  attribute:updated = User()
+  attribute:updated.name = u.name
+  attribute:updated.age = u.age + 1
+  attribute:updated.active = true
+  attribute:updated.profile = Profile(role = newRole, tags = list:concat(u.profile.tags, ['promoted']))
+  return updated
+)
+
+fn totalAge(list<User>: xs) -> num (
+  vars(
+    num: acc
+  )
+  for (item in xs) (
+    attribute:acc = acc + item.age
+  )
+  return acc
+)
+
+vars(
+  User: user, guest, senior
+  list<User>: users
+  num: nextAge, sumAges
+)
+
+showUser(User: u)(
+  console:printLine('showUser -> ' (u.name) ' (' (u.age) ') role=' (u.profile.role) ' tags=' (list:len(u.profile.tags)))
+)
+
+main(
+  let (user.age + 1 = nextAge)
+  let (totalAge(users) = sumAges)
+
+  attribute:guest = User()
+  attribute:user = User(
+    active = true,
+    age = 24,
+    name = 'Ana',
+    profile = Profile(role = 'dev', tags = ['rust', 'trix'])
+  )
+
+  attribute:user.age = 25
+  attribute:senior = promote(user, 'lead')
+
+  attribute:users = [user, senior]
+  attribute:users[0].age = 26
+
+  console:printLine('guest active=' (guest.active) ', nextAge=' nextAge ', sumAges=' sumAges)
+  load:showUser(senior)
+
+  for (u in users) (
+    console:printLine('user: ' (u.name) ' age=' (u.age) ' role=' (u.profile.role))
+  )
+)
+
+load:main()

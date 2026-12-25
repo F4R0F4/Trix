@@ -26,6 +26,9 @@ impl Parser {
         while !self.is_eof() {
             match self.peek_kind() {
                 TokenKind::Vars => items.push(TopLevelItem::VarsBlock(self.parse_vars_block()?)),
+                TokenKind::Struct => {
+                    items.push(TopLevelItem::StructDef(self.parse_struct_def()?))
+                }
                 TokenKind::Fn => items.push(TopLevelItem::FnDef(self.parse_fn_def()?)),
                 TokenKind::Ident(_) if self.peek_next_is(&TokenKind::LParen) => {
                     items.push(TopLevelItem::Block(self.parse_block_def()?));
@@ -44,12 +47,35 @@ impl Parser {
     fn parse_vars_block(&mut self) -> Result<Vec<VarDecl>, ParseError> {
         self.expect(&TokenKind::Vars, "Esperado 'vars'")?;
         self.expect(&TokenKind::LParen, "Esperado '(' após 'vars'")?;
+        let (decls, _) = self.parse_var_decls_body("vars", "Tipo inválido em vars")?;
+        Ok(decls)
+    }
+
+    // struct Nome( tipo: campo1, campo2 ... )
+    fn parse_struct_def(&mut self) -> Result<StructDef, ParseError> {
+        let start = self.expect(&TokenKind::Struct, "Esperado 'struct'")?.span.start;
+        let name = self.expect_ident("Esperado nome da struct")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LParen, "Esperado '(' após nome da struct")?;
+        let (fields, end) = self.parse_var_decls_body("struct", "Tipo inválido em struct")?;
+        Ok(StructDef {
+            name,
+            fields,
+            span: Span { start, end },
+        })
+    }
+
+    fn parse_var_decls_body(
+        &mut self,
+        label: &str,
+        type_err: &str,
+    ) -> Result<(Vec<VarDecl>, usize), ParseError> {
         self.skip_newlines();
 
         let mut decls = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.is_eof() {
             let start = self.peek().span.start;
-            let var_type = self.parse_var_type("Tipo inválido em vars")?;
+            let var_type = self.parse_var_type(type_err)?;
 
             self.expect(&TokenKind::Colon, "Esperado ':' após o tipo")?;
             self.skip_newlines();
@@ -69,8 +95,14 @@ impl Parser {
             self.skip_newlines();
         }
 
-        self.expect(&TokenKind::RParen, "Esperado ')' fechando bloco 'vars'")?;
-        Ok(decls)
+        let end = self
+            .expect(
+                &TokenKind::RParen,
+                &format!("Esperado ')' fechando bloco '{label}'"),
+            )?
+            .span
+            .end;
+        Ok((decls, end))
     }
 
     // nome( stmt* )  OU  nome(tipo: p1, tipo: p2)( stmt* )
@@ -80,10 +112,15 @@ impl Parser {
         self.expect(&TokenKind::LParen, "Esperado '(' após nome do bloco")?;
         self.skip_newlines();
 
-        let params = if matches!(
+        let is_param_start = matches!(
             self.peek_kind(),
             TokenKind::Num | TokenKind::Text | TokenKind::Char | TokenKind::Bool | TokenKind::List
-        ) {
+        ) || (matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon))
+            && matches!(self.peek_at(2).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+            && !matches!(self.peek_at(3).map(|t| &t.kind), Some(TokenKind::LParen)));
+
+        let params = if is_param_start {
             let params = self.parse_typed_params()?;
             self.expect(&TokenKind::RParen, "Esperado ')' fechando lista de parâmetros")?;
             self.skip_newlines();
@@ -173,6 +210,7 @@ impl Parser {
                 self.expect(&TokenKind::Gt, "Esperado '>' fechando tipo 'list<...>'")?;
                 Ok(VarType::List(Box::new(inner)))
             }
+            TokenKind::Ident(name) => Ok(VarType::Struct(name)),
             other => Err(ParseError {
                 message: format!("{err_msg}: {:?}", other),
                 span: tok.span,
@@ -241,34 +279,55 @@ impl Parser {
                 })
             }
 
-            // attribute:alvo = expr  OU  attribute:alvo[idx] = expr
+            // attribute:alvo = expr  |  attribute:alvo[idx] = expr  |  attribute:alvo.campo... = expr
             TokenKind::Attribute => {
                 self.advance();
                 self.expect(&TokenKind::Colon, "Esperado ':' após 'attribute'")?;
                 let target = self.expect_ident("Esperado nome da variável")?;
-                if self.match_kind(&TokenKind::LBracket) {
-                    let index = self.parse_expr()?;
-                    self.expect(
-                        &TokenKind::RBracket,
-                        "Esperado ']' após índice em 'attribute:'",
-                    )?;
-                    self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
-                    let value = self.parse_expr()?;
-                    let end = self.previous().span.end;
+                let mut steps = Vec::new();
+                loop {
+                    if self.match_kind(&TokenKind::LBracket) {
+                        let index = self.parse_expr()?;
+                        self.expect(
+                            &TokenKind::RBracket,
+                            "Esperado ']' após índice em 'attribute:'",
+                        )?;
+                        steps.push(AccessStep::Index(index));
+                    } else if self.match_kind(&TokenKind::Dot) {
+                        let field =
+                            self.expect_ident("Esperado nome de campo após '.' em 'attribute:'")?;
+                        steps.push(AccessStep::Field(field));
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
+                let value = self.parse_expr()?;
+                let end = self.previous().span.end;
+                let span = Span { start, end };
+                if steps.is_empty() {
+                    Ok(Stmt::Attribute {
+                        target,
+                        value,
+                        span,
+                    })
+                } else if steps.len() == 1 && matches!(&steps[0], AccessStep::Index(_)) {
+                    let index = match steps.pop().unwrap() {
+                        AccessStep::Index(idx) => idx,
+                        AccessStep::Field(_) => unreachable!(),
+                    };
                     Ok(Stmt::AttributeIndex {
                         target,
                         index,
                         value,
-                        span: Span { start, end },
+                        span,
                     })
                 } else {
-                    self.expect(&TokenKind::Assign, "Esperado '=' em 'attribute:'")?;
-                    let value = self.parse_expr()?;
-                    let end = self.previous().span.end;
-                    Ok(Stmt::Attribute {
+                    Ok(Stmt::AttributePath {
                         target,
+                        steps,
                         value,
-                        span: Span { start, end },
+                        span,
                     })
                 }
             }
@@ -893,14 +952,58 @@ impl Parser {
                         },
                     }
                 } else if self.check(&TokenKind::LParen) {
-                    let args = self.parse_expr_list_args()?;
-                    let end = self.previous().span.end;
-                    Expr {
-                        kind: ExprKind::FnCall { name, args },
-                        span: Span {
-                            start: tok.span.start,
-                            end,
-                        },
+                    let mut look = 1;
+                    while matches!(self.peek_at(look).map(|t| &t.kind), Some(TokenKind::Newline)) {
+                        look += 1;
+                    }
+                    let is_struct_lit =
+                        matches!(self.peek_at(look).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+                            && matches!(
+                                self.peek_at(look + 1).map(|t| &t.kind),
+                                Some(TokenKind::Assign)
+                            );
+                    if is_struct_lit {
+                        self.expect(&TokenKind::LParen, "Esperado '('")?;
+                        self.skip_newlines();
+                        let mut fields = Vec::new();
+                        if !self.check(&TokenKind::RParen) {
+                            loop {
+                                let field_name = self
+                                    .expect_ident("Esperado nome do campo no literal de struct")?;
+                                self.expect(
+                                    &TokenKind::Assign,
+                                    "Esperado '=' após nome do campo no literal de struct",
+                                )?;
+                                let field_val = self.parse_expr()?;
+                                fields.push((field_name, field_val));
+                                self.skip_newlines();
+                                if !self.match_kind(&TokenKind::Comma) {
+                                    break;
+                                }
+                                self.skip_newlines();
+                            }
+                        }
+                        let end = self
+                            .expect(&TokenKind::RParen, "Esperado ')' fechando literal de struct")?
+                            .span
+                            .end;
+                        Expr {
+                            kind: ExprKind::StructLit { name, fields },
+                            span: Span {
+                                start: tok.span.start,
+                                end,
+                            },
+                        }
+                    } else {
+                        let args = self.parse_expr_list_args()?;
+                        let end = self.previous().span.end;
+                        Expr {
+                            kind: ExprKind::FnCall { name, args },
+                            span: Span {
+                                start: tok.span.start,
+                                end,
+                            },
+                        }
                     }
                 } else {
                     Expr {
@@ -928,20 +1031,35 @@ impl Parser {
             }
         };
 
-        while self.match_kind(&TokenKind::LBracket) {
-            let index = self.parse_expr()?;
-            let end = self
-                .expect(&TokenKind::RBracket, "Esperado ']' após índice")?
-                .span
-                .end;
-            let start = expr.span.start;
-            expr = Expr {
-                kind: ExprKind::Index {
-                    target: Box::new(expr),
-                    index: Box::new(index),
-                },
-                span: Span { start, end },
-            };
+        loop {
+            if self.match_kind(&TokenKind::LBracket) {
+                let index = self.parse_expr()?;
+                let end = self
+                    .expect(&TokenKind::RBracket, "Esperado ']' após índice")?
+                    .span
+                    .end;
+                let start = expr.span.start;
+                expr = Expr {
+                    kind: ExprKind::Index {
+                        target: Box::new(expr),
+                        index: Box::new(index),
+                    },
+                    span: Span { start, end },
+                };
+            } else if self.match_kind(&TokenKind::Dot) {
+                let field = self.expect_ident("Esperado nome de campo após '.'")?;
+                let end = self.previous().span.end;
+                let start = expr.span.start;
+                expr = Expr {
+                    kind: ExprKind::FieldAccess {
+                        target: Box::new(expr),
+                        field,
+                    },
+                    span: Span { start, end },
+                };
+            } else {
+                break;
+            }
         }
 
         Ok(expr)
@@ -1034,6 +1152,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
         Stmt::LocalVars { span, .. }
         | Stmt::Attribute { span, .. }
         | Stmt::AttributeIndex { span, .. }
+        | Stmt::AttributePath { span, .. }
         | Stmt::LetFormula { span, .. }
         | Stmt::Load { span, .. }
         | Stmt::Kill { span, .. }

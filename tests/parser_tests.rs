@@ -506,3 +506,123 @@ fn rejects_nested_list_types() {
     assert!(parse("fn bad(list<list<text>>: m) -> num (\n  return 0\n)").is_err());
     assert!(parse("fn badRet() -> list<list<bool>> (\n  return []\n)").is_err());
 }
+
+#[test]
+fn parses_structs_literals_field_access_paths_and_block_params() {
+    let src = r#"
+struct User(
+  text: name
+  num: age
+  bool: active
+)
+
+vars(
+  User: user
+  list<User>: users
+  text: firstName, secondName
+)
+
+showUser(User: u)(
+  console:printLine('User: ' (u.name))
+)
+
+main(
+  attribute:user = User(name = 'Ana', age = 25, active = true)
+  attribute:user = User()
+  attribute:firstName = user.name
+  attribute:secondName = users[0].name
+  attribute:user.age = 18
+  attribute:users[0].age = 18
+  load:showUser(user)
+)
+"#;
+    let prog = parse(src).expect("sintaxe de struct v0.5 deve fazer parse sem erros");
+    assert_eq!(prog.items.len(), 4);
+
+    let TopLevelItem::StructDef(s) = &prog.items[0] else {
+        panic!("Esperado StructDef");
+    };
+    assert_eq!(s.name, "User");
+    assert_eq!(s.fields.len(), 3);
+    assert_eq!(s.fields[0].var_type, VarType::Text);
+    assert_eq!(s.fields[0].names, vec!["name"]);
+    assert_eq!(s.fields[1].var_type, VarType::Num);
+    assert_eq!(s.fields[1].names, vec!["age"]);
+    assert_eq!(s.fields[2].var_type, VarType::Bool);
+    assert_eq!(s.fields[2].names, vec!["active"]);
+
+    let TopLevelItem::VarsBlock(decls) = &prog.items[1] else {
+        panic!("Esperado VarsBlock");
+    };
+    assert_eq!(decls[0].var_type, VarType::Struct("User".into()));
+    assert_eq!(
+        decls[1].var_type,
+        VarType::List(Box::new(VarType::Struct("User".into())))
+    );
+
+    let TopLevelItem::Block(show) = &prog.items[2] else {
+        panic!("Esperado Block showUser");
+    };
+    assert_eq!(show.name, "showUser");
+    assert_eq!(show.params.len(), 1);
+    assert_eq!(show.params[0].var_type, VarType::Struct("User".into()));
+    assert_eq!(show.params[0].name, "u");
+    assert!(matches!(
+        &show.body[0],
+        Stmt::Call { module, action, .. } if module == "console" && action == "printLine"
+    ));
+
+    let TopLevelItem::Block(main) = &prog.items[3] else {
+        panic!("Esperado Block main");
+    };
+    assert!(main.params.is_empty());
+    assert_eq!(main.body.len(), 7);
+
+    // User(name = 'Ana', age = 25, active = true)
+    assert!(matches!(
+        &main.body[0],
+        Stmt::Attribute { target, value, .. }
+            if target == "user"
+                && matches!(&value.kind, ExprKind::StructLit { name, fields } if name == "User" && fields.len() == 3)
+    ));
+    // User() -> FnCall sem args (resolvido na semântica/codegen como construtor padrão)
+    assert!(matches!(
+        &main.body[1],
+        Stmt::Attribute { target, value, .. }
+            if target == "user"
+                && matches!(&value.kind, ExprKind::FnCall { name, args } if name == "User" && args.is_empty())
+    ));
+    // user.name
+    assert!(matches!(
+        &main.body[2],
+        Stmt::Attribute { target, value, .. }
+            if target == "firstName"
+                && matches!(&value.kind, ExprKind::FieldAccess { field, .. } if field == "name")
+    ));
+    // users[0].name
+    assert!(matches!(
+        &main.body[3],
+        Stmt::Attribute { target, value, .. }
+            if target == "secondName"
+                && matches!(
+                    &value.kind,
+                    ExprKind::FieldAccess { target: inner, field }
+                        if field == "name" && matches!(&inner.kind, ExprKind::Index { .. })
+                )
+    ));
+    // attribute:user.age = 18
+    assert!(matches!(
+        &main.body[4],
+        Stmt::AttributePath { target, steps, .. }
+            if target == "user" && steps.len() == 1 && matches!(&steps[0], AccessStep::Field(f) if f == "age")
+    ));
+    // attribute:users[0].age = 18
+    assert!(matches!(
+        &main.body[5],
+        Stmt::AttributePath { target, steps, .. }
+            if target == "users"
+                && steps.len() == 2
+                && matches!(&steps[0], AccessStep::Index(_))
+                && matches!(&steps[1], AccessStep::Field(f) if f == "age")
+    ));
+}

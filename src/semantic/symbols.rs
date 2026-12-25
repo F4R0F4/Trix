@@ -20,11 +20,26 @@ pub struct FnSig {
     pub return_type: VarType,
 }
 
+#[derive(Debug, Clone)]
+pub struct StructInfo {
+    pub fields: Vec<(String, VarType)>,
+    pub field_map: HashMap<String, VarType>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisitState {
+    Unvisited,
+    Visiting,
+    Visited,
+}
+
 #[derive(Debug, Default)]
 pub struct SymbolTable {
     pub vars: HashMap<String, VarInfo>,
     pub blocks: HashMap<String, Vec<VarType>>,
     pub functions: HashMap<String, FnSig>,
+    pub structs: HashMap<String, StructInfo>,
 }
 
 impl SymbolTable {
@@ -34,6 +49,65 @@ impl SymbolTable {
 
         for item in &program.items {
             match item {
+                TopLevelItem::StructDef(s) => {
+                    if table.structs.contains_key(&s.name) {
+                        errors.push(SemanticError {
+                            message: format!("Struct '{}' já declarada", s.name),
+                            span: s.span,
+                        });
+                    } else if table.vars.contains_key(&s.name) {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Struct '{}' colide com variável global de mesmo nome",
+                                s.name
+                            ),
+                            span: s.span,
+                        });
+                    } else if table.blocks.contains_key(&s.name) {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Struct '{}' colide com bloco de mesmo nome",
+                                s.name
+                            ),
+                            span: s.span,
+                        });
+                    } else if table.functions.contains_key(&s.name) {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Struct '{}' colide com função 'fn' de mesmo nome",
+                                s.name
+                            ),
+                            span: s.span,
+                        });
+                    } else {
+                        let mut fields = Vec::new();
+                        let mut field_map = HashMap::new();
+                        for decl in &s.fields {
+                            for field_name in &decl.names {
+                                if field_map.contains_key(field_name) {
+                                    errors.push(SemanticError {
+                                        message: format!(
+                                            "Campo '{}' duplicado na struct '{}'",
+                                            field_name, s.name
+                                        ),
+                                        span: decl.span,
+                                    });
+                                } else {
+                                    fields.push((field_name.clone(), decl.var_type.clone()));
+                                    field_map.insert(field_name.clone(), decl.var_type.clone());
+                                }
+                            }
+                        }
+                        table.structs.insert(
+                            s.name.clone(),
+                            StructInfo {
+                                fields,
+                                field_map,
+                                span: s.span,
+                            },
+                        );
+                    }
+                }
                 TopLevelItem::VarsBlock(decls) => {
                     for decl in decls {
                         for name in &decl.names {
@@ -57,6 +131,14 @@ impl SymbolTable {
                                 errors.push(SemanticError {
                                     message: format!(
                                         "Variável '{}' colide com função 'fn' de mesmo nome",
+                                        name
+                                    ),
+                                    span: decl.span,
+                                });
+                            } else if table.structs.contains_key(name) {
+                                errors.push(SemanticError {
+                                    message: format!(
+                                        "Variável '{}' colide com struct de mesmo nome",
                                         name
                                     ),
                                     span: decl.span,
@@ -95,6 +177,14 @@ impl SymbolTable {
                             ),
                             span: block.span,
                         });
+                    } else if table.structs.contains_key(&block.name) {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Bloco '{}' colide com struct de mesmo nome",
+                                block.name
+                            ),
+                            span: block.span,
+                        });
                     } else {
                         let param_types =
                             block.params.iter().map(|p| p.var_type.clone()).collect();
@@ -123,6 +213,14 @@ impl SymbolTable {
                             ),
                             span: f.span,
                         });
+                    } else if table.structs.contains_key(&f.name) {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Função '{}' colide com struct de mesmo nome",
+                                f.name
+                            ),
+                            span: f.span,
+                        });
                     } else {
                         let params = f.params.iter().map(|p| p.var_type.clone()).collect();
                         table.functions.insert(
@@ -138,10 +236,115 @@ impl SymbolTable {
             }
         }
 
+        // Valida que todo VarType::Struct(name) referenciado em declarações de topo existe
+        for item in &program.items {
+            match item {
+                TopLevelItem::StructDef(s) => {
+                    for decl in &s.fields {
+                        validate_type_exists(&decl.var_type, decl.span, &table.structs, &mut errors);
+                    }
+                }
+                TopLevelItem::VarsBlock(decls) => {
+                    for decl in decls {
+                        validate_type_exists(&decl.var_type, decl.span, &table.structs, &mut errors);
+                    }
+                }
+                TopLevelItem::Block(block) => {
+                    for p in &block.params {
+                        validate_type_exists(&p.var_type, p.span, &table.structs, &mut errors);
+                    }
+                }
+                TopLevelItem::FnDef(f) => {
+                    for p in &f.params {
+                        validate_type_exists(&p.var_type, p.span, &table.structs, &mut errors);
+                    }
+                    validate_type_exists(&f.return_type, f.span, &table.structs, &mut errors);
+                }
+                TopLevelItem::Stmt(_) => {}
+            }
+        }
+
+        check_struct_cycles(&table.structs, &mut errors);
+
         if errors.is_empty() {
             Ok(table)
         } else {
             Err(errors)
         }
     }
+}
+
+fn validate_type_exists(
+    ty: &VarType,
+    span: Span,
+    structs: &HashMap<String, StructInfo>,
+    errors: &mut Vec<SemanticError>,
+) {
+    match ty {
+        VarType::Struct(name) => {
+            if !structs.contains_key(name) {
+                errors.push(SemanticError {
+                    message: format!("Struct '{}' não declarada", name),
+                    span,
+                });
+            }
+        }
+        VarType::List(inner) => validate_type_exists(inner, span, structs, errors),
+        VarType::Num | VarType::Text | VarType::Char | VarType::Bool => {}
+    }
+}
+
+fn check_struct_cycles(structs: &HashMap<String, StructInfo>, errors: &mut Vec<SemanticError>) {
+    let mut state: HashMap<String, VisitState> = structs
+        .keys()
+        .map(|k| (k.clone(), VisitState::Unvisited))
+        .collect();
+    let mut names: Vec<String> = structs.keys().cloned().collect();
+    names.sort();
+
+    for name in names {
+        if state.get(&name).copied() == Some(VisitState::Unvisited) {
+            dfs_struct(&name, structs, &mut state, &mut Vec::new(), errors);
+        }
+    }
+}
+
+fn dfs_struct(
+    node: &str,
+    structs: &HashMap<String, StructInfo>,
+    state: &mut HashMap<String, VisitState>,
+    stack: &mut Vec<String>,
+    errors: &mut Vec<SemanticError>,
+) {
+    state.insert(node.to_string(), VisitState::Visiting);
+    stack.push(node.to_string());
+
+    if let Some(info) = structs.get(node) {
+        for (_, field_ty) in &info.fields {
+            if let VarType::Struct(next) = field_ty {
+                if !structs.contains_key(next) {
+                    continue;
+                }
+                match state.get(next).copied().unwrap_or(VisitState::Unvisited) {
+                    VisitState::Unvisited => dfs_struct(next, structs, state, stack, errors),
+                    VisitState::Visiting => {
+                        let cycle_start = stack.iter().position(|s| s == next).unwrap_or(0);
+                        let mut cycle = stack[cycle_start..].to_vec();
+                        cycle.push(next.clone());
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Ciclo detectado em definições de 'struct': {}",
+                                cycle.join(" -> ")
+                            ),
+                            span: info.span,
+                        });
+                    }
+                    VisitState::Visited => {}
+                }
+            }
+        }
+    }
+
+    stack.pop();
+    state.insert(node.to_string(), VisitState::Visited);
 }

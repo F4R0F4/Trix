@@ -19,7 +19,7 @@ pub fn check_program(
 
     for item in &program.items {
         match item {
-            TopLevelItem::VarsBlock(_) => {}
+            TopLevelItem::VarsBlock(_) | TopLevelItem::StructDef(_) => {}
             TopLevelItem::FnDef(f) => {
                 let mut locals: HashMap<String, LocalVarInfo> = HashMap::new();
                 for param in &f.params {
@@ -173,6 +173,8 @@ fn check_stmt(
             }
 
             for decl in decls {
+                let type_valid =
+                    validate_struct_type_exists(&decl.var_type, decl.span, symbols, errors);
                 for name in &decl.names {
                     let collides_global = symbols.vars.contains_key(name);
                     let prev_local = locals.get(name).map(|v| v.kind);
@@ -194,7 +196,7 @@ fn check_stmt(
                             span: decl.span,
                         });
                     }
-                    if !collides_global && prev_local.is_none() {
+                    if type_valid && !collides_global && prev_local.is_none() {
                         locals.insert(
                             name.clone(),
                             LocalVarInfo {
@@ -361,6 +363,104 @@ fn check_stmt(
                         message: format!(
                             "Tipo incompatível em 'attribute:{}[...]': esperado {:?}, recebido {:?}",
                             target, elem_ty, val_ty
+                        ),
+                        span: value.span,
+                    });
+                }
+            }
+        }
+
+        Stmt::AttributePath {
+            target,
+            steps,
+            value,
+            span,
+        } => {
+            let context = format!("attribute:{}", target);
+            let Some(mut current_ty) = check_mutable_target(
+                target,
+                *span,
+                &context,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) else {
+                return;
+            };
+
+            for step in steps {
+                match step {
+                    AccessStep::Field(field) => {
+                        let VarType::Struct(struct_name) = current_ty else {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Acesso a campo '.{}' em 'attribute:{}' exige uma struct, recebido {:?}",
+                                    field, target, current_ty
+                                ),
+                                span: *span,
+                            });
+                            return;
+                        };
+                        let Some(info) = symbols.structs.get(&struct_name) else {
+                            return;
+                        };
+                        let Some(field_ty) = info.field_map.get(field) else {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Struct '{}' não possui o campo '{}'",
+                                    struct_name, field
+                                ),
+                                span: *span,
+                            });
+                            return;
+                        };
+                        current_ty = field_ty.clone();
+                    }
+                    AccessStep::Index(idx_expr) => {
+                        if let Some(idx_ty) =
+                            infer_expr(idx_expr, None, symbols, let_targets, locals, fn_ctx, errors)
+                        {
+                            if idx_ty != VarType::Num {
+                                errors.push(SemanticError {
+                                    message: format!(
+                                        "Índice de lista em 'attribute:{}' deve ser Num, recebido {:?}",
+                                        target, idx_ty
+                                    ),
+                                    span: idx_expr.span,
+                                });
+                            }
+                        }
+                        let VarType::List(inner) = current_ty else {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Indexação em 'attribute:{}' exige uma lista, recebido {:?}",
+                                    target, current_ty
+                                ),
+                                span: *span,
+                            });
+                            return;
+                        };
+                        current_ty = *inner;
+                    }
+                }
+            }
+
+            if let Some(val_ty) = infer_expr(
+                value,
+                Some(&current_ty),
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                errors,
+            ) {
+                if val_ty != current_ty {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Tipo incompatível em 'attribute:{}': esperado {:?}, recebido {:?}",
+                            target, current_ty, val_ty
                         ),
                         span: value.span,
                     });
@@ -814,7 +914,38 @@ fn check_no_locals_in_expr(
             check_no_locals_in_expr(target, locals, errors);
             check_no_locals_in_expr(index, locals, errors);
         }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, val) in fields {
+                check_no_locals_in_expr(val, locals, errors);
+            }
+        }
+        ExprKind::FieldAccess { target, .. } => {
+            check_no_locals_in_expr(target, locals, errors);
+        }
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) => {}
+    }
+}
+
+fn validate_struct_type_exists(
+    ty: &VarType,
+    span: Span,
+    symbols: &SymbolTable,
+    errors: &mut Vec<SemanticError>,
+) -> bool {
+    match ty {
+        VarType::Struct(name) => {
+            if symbols.structs.contains_key(name) {
+                true
+            } else {
+                errors.push(SemanticError {
+                    message: format!("Struct '{}' não declarada", name),
+                    span,
+                });
+                false
+            }
+        }
+        VarType::List(inner) => validate_struct_type_exists(inner, span, symbols, errors),
+        VarType::Num | VarType::Text | VarType::Char | VarType::Bool => true,
     }
 }
 
@@ -1213,6 +1344,20 @@ fn infer_expr(
             true,
         ),
         ExprKind::FnCall { name, args } => {
+            if symbols.structs.contains_key(name) {
+                if args.is_empty() {
+                    return Some(VarType::Struct(name.clone()));
+                }
+                errors.push(SemanticError {
+                    message: format!(
+                        "Construtor da struct '{}' não aceita argumentos posicionais; use '{}(campo = valor)'",
+                        name, name
+                    ),
+                    span: expr.span,
+                });
+                return None;
+            }
+
             let Some(sig) = symbols.functions.get(name) else {
                 errors.push(SemanticError {
                     message: format!("Função '{}' não declarada", name),
@@ -1261,6 +1406,104 @@ fn infer_expr(
             }
 
             Some(sig.return_type.clone())
+        }
+        ExprKind::StructLit { name, fields } => {
+            let Some(info) = symbols.structs.get(name) else {
+                errors.push(SemanticError {
+                    message: format!("Struct '{}' não declarada", name),
+                    span: expr.span,
+                });
+                return None;
+            };
+
+            let mut seen = HashSet::new();
+            for (field_name, field_expr) in fields {
+                if !seen.insert(field_name.as_str()) {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Campo '{}' duplicado na construção da struct '{}'",
+                            field_name, name
+                        ),
+                        span: field_expr.span,
+                    });
+                    continue;
+                }
+                let Some(expected_ty) = info.field_map.get(field_name) else {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Struct '{}' não possui o campo '{}'",
+                            name, field_name
+                        ),
+                        span: field_expr.span,
+                    });
+                    continue;
+                };
+                if let Some(val_ty) = infer_expr(
+                    field_expr,
+                    Some(expected_ty),
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    errors,
+                ) {
+                    if val_ty != *expected_ty {
+                        errors.push(SemanticError {
+                            message: format!(
+                                "Tipo incompatível no campo '{}' de '{}': esperado {:?}, recebido {:?}",
+                                field_name, name, expected_ty, val_ty
+                            ),
+                            span: field_expr.span,
+                        });
+                    }
+                }
+            }
+
+            for (req_field, _) in &info.fields {
+                if !seen.contains(req_field.as_str()) {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Campo obrigatório '{}' ausente na construção da struct '{}'",
+                            req_field, name
+                        ),
+                        span: expr.span,
+                    });
+                }
+            }
+
+            Some(VarType::Struct(name.clone()))
+        }
+        ExprKind::FieldAccess { target, field } => {
+            let target_ty =
+                infer_expr(target, None, symbols, let_targets, locals, fn_ctx, errors)?;
+            match target_ty {
+                VarType::Struct(struct_name) => {
+                    let info = symbols.structs.get(&struct_name)?;
+                    match info.field_map.get(field) {
+                        Some(field_ty) => Some(field_ty.clone()),
+                        None => {
+                            errors.push(SemanticError {
+                                message: format!(
+                                    "Struct '{}' não possui o campo '{}'",
+                                    struct_name, field
+                                ),
+                                span: expr.span,
+                            });
+                            None
+                        }
+                    }
+                }
+                other => {
+                    errors.push(SemanticError {
+                        message: format!(
+                            "Acesso a campo '.{}' exige uma struct, recebido {:?}",
+                            field, other
+                        ),
+                        span: target.span,
+                    });
+                    None
+                }
+            }
         }
     }
 }

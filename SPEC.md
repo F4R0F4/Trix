@@ -1,4 +1,4 @@
-# Trix Language Specification (`v0.4`)
+# Trix Language Specification (`v0.5`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -125,8 +125,9 @@ Todas as variáveis de estado são declaradas dentro de `vars( ... )`, agrupadas
 | `char` | `string` (1 caractere) | `""` |
 | `bool` | `boolean` | `false` |
 | `list<T>` | `Array<T>` (1D) | `[]` |
+| `Nome` (`struct`) | `Object` | `_default_Nome()` |
 
-> Na `v0.4`, apenas listas **unidimensionais (1D)** de tipos escalares são suportadas: `list<num>`, `list<text>`, `list<char>` e `list<bool>`. Listas aninhadas (`list<list<T>>`) estão fora de escopo nesta versão.
+> Na `v0.5`, listas **unidimensionais (1D)** suportam tipos escalares e `struct` declaradas (`list<num>`, `list<text>`, `list<char>`, `list<bool>`, `list<User>`). Listas aninhadas (`list<list<T>>`) continuam fora de escopo nesta versão.
 
 ```trix
 vars(
@@ -183,6 +184,33 @@ vars(
   - Operações puras (`list:len`, `xs[i]`, `list:slice`, `list:concat`) são permitidas dentro de `fn` e de fórmulas `let`.
   - Operações mutadoras (`list:push`, `list:pop`, `list:clear` e `attribute:xs[i] = ...`) exigem `xs` mutável: dentro de `fn`, são permitidas **apenas** em `vars(...)` locais declaradas na própria função (nunca em parâmetros nem globais).
   - Fórmulas `let` rastreiam as listas referenciadas (ex.: `let (list:len(scores) = total)`, `let (sumList(scores) = total)`) no grafo de dependências para detecção de ciclos.
+
+### 2.2 Registros Tipados (`struct`) (`v0.5`)
+
+- **Declaração (nível superior):**
+  ```trix
+  struct User(
+    text: name
+    num: age
+    bool: active
+  )
+  ```
+  - Campos podem ser escalares (`num`, `text`, `char`, `bool`), listas 1D (`list<T>`) ou outra `struct` declarada.
+  - Definições cíclicas/recursivas de `struct` (ex.: `struct Node( Node: next )`) são proibidas em tempo de compilação (garante construção finita de valores padrão).
+  - Nomes de `struct` não podem colidir com `vars` globais, blocos ou funções `fn`.
+- **Construção (literal nomeado e construtor padrão):**
+  - Literal com todos os campos obrigatórios usando `=`: `User(name = 'Ana', age = 25, active = true)` (ordem livre, sem duplicatas e sem campos desconhecidos; usa `=` em vez de `:` para evitar ambiguidade com chamadas `modulo:acao(...)`).
+  - Construtor padrão sem argumentos: `User()` cria uma instância nova com todos os campos em seus valores padrão.
+- **Acesso e atribuição de campos:**
+  - **Leitura:** `user.name`, encadeável com listas e chamadas (`users[0].name`, `makeUser().age`).
+  - **Escrita:** `attribute:user.age = 18` e `attribute:users[0].age = 18` (proibida em parâmetros, variáveis de `for` e alvos de `let`).
+- **Semântica em JS (referência) e valores padrão:**
+  - Compila para objetos JS simples (`{ name: "Ana", age: 25, active: true }`), seguindo **semântica por referência** em atribuições e passagens (consistente com `list<T>` e interoperável com JS).
+  - Cada `struct` gera uma função fábrica `_default_Nome()` usada na inicialização de `vars( Nome: u )` e em `Nome()`, garantindo instâncias novas de listas/structs internas a cada criação (sem compartilhar o mesmo array entre instâncias).
+- **Uso com `list<Nome>`, `fn` e `let`:**
+  - `list<User>`: suporta literais `[User(...)]`, `list:push`/`pop`/`len`/`slice`/`concat`/`clear` e `for (u in users) ( console:printLine(u.name) )`.
+  - `fn` (pureza estrita): pode receber `User` ou `list<User>` como parâmetros **somente-leitura** (proibido `attribute:u.age = ...` em parâmetros), construir `User(...)`, mutar apenas `vars( User: local )` locais da própria `fn` e retornar `User` ou escalar.
+  - `let`: pode ler `user.age`, `users[0].name` ou chamar `fn` puras sobre structs/listas; o grafo de dependências rastreia os identificadores base para detecção de ciclos.
 
 ## 3. Atribuição Reativa (attribute:) e Fórmulas Lazy (let)
 
@@ -428,9 +456,9 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v0.4`)
+## 8. Convenções para o Compilador (`v0.5`)
 
-- **Palavras reservadas (26):** `vars`, `num`, `text`, `char`, `bool`, `list`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
-- **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- **Palavras reservadas (27):** `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
+- **Delimitadores e operadores especiais:** `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
-- **Fora de escopo na v0.4 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), `struct`/objetos, tratamento de exceções customizado e módulos/importações externas.
+- **Fora de escopo na v0.5 (planejado para versões futuras):** listas multidimensionais (`list<list<T>>`), tratamento de exceções customizado e módulos/importações externas.

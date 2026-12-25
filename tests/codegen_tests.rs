@@ -260,3 +260,39 @@ load:main()
     assert!(!js.contains("await _list."));
     assert!(js.contains("for (const _local_s of state.scores) {"));
 }
+
+#[test]
+fn generates_struct_factory_literal_field_access_and_path_assignment() {
+    let src = r#"
+struct User(
+  text: name
+  num: age
+)
+
+vars(
+  User: u, empty
+  list<User>: users
+  text: who
+)
+
+main(
+  attribute:u = User(name = 'Ana', age = 25)
+  attribute:empty = User()
+  attribute:who = u.name
+  attribute:u.age = 18
+  attribute:users = [u]
+  attribute:users[0].age = 18
+)
+
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("function _default_User() {"));
+    assert!(js.contains("return { name: \"\", age: 0 };"));
+    assert!(js.contains("u: _default_User(),"));
+    assert!(js.contains("state.u = ({ name: \"Ana\", age: 25 });"));
+    assert!(js.contains("state.empty = _default_User();"));
+    assert!(js.contains("state.who = state.u.name;"));
+    assert!(js.contains("state.u.age = 18;"));
+    assert!(js.contains("_list.get(state.users, 0).age = 18;"));
+}

@@ -2,9 +2,11 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-## Destaques da v0.4.0
+## Destaques da v0.5.0
 
-- **Listas tipadas 1D (`list<T>`):** suporte a `list<num>`, `list<text>`, `list<char>` e `list<bool>`, literais homogêneos `[10, 20, 30]`, inferência de `[]` por contexto e indexação segura (`scores[i]` e `attribute:scores[i] = valor`) com `RangeError` explícito em runtime.
+- **Registros tipados (`struct`):** declaração no nível superior com campos escalares, `list<T>` ou outras `struct` (com detecção estática de ciclos), construtor nomeado `User(name = 'Ana', age = 25, active = true)` (ordem livre) e construtor padrão `User()` via fábrica `_default_User()`.
+- **Acesso e mutação de campos + `list<Struct>`:** leitura encadeável (`user.name`, `users[0].name`), escrita tipada (`attribute:user.age = 18`, `attribute:users[0].age = 18`), listas de structs (`list<User>`) com `for (u in users)`, funções puras `fn` recebendo/retornando `struct` e fórmulas `let` reativas rastreando campos.
+- **Listas tipadas 1D (`list<T>`):** suporte a tipos escalares e `struct`, literais homogêneos `[10, 20, 30]`, inferência de `[]` por contexto e indexação segura (`scores[i]` e `attribute:scores[i] = valor`) com `RangeError` explícito em runtime.
 - **Módulo nativo síncrono `list:`:** `list:len`, `list:push`, `list:pop`, `list:clear`, `list:slice` e `list:concat` (sem `await`), com checagem estática de mutabilidade.
 - **Iteração `for-in` sobre listas:** `for (item in lista) ( ... )` com inferência de tipo, escopo local somente-leitura e sem shadowing, convivendo com `for (i in 0..10)`.
 - **Reatividade nativa:** `attribute:` para atribuição imediata e `let (expressao = destino)` para fórmulas lazy/reativas com detecção estática de ciclos.
@@ -34,6 +36,7 @@ cargo run -- examples/calc.txr
 cargo run -- examples/calc.txr dist/meu_calc.mjs
 
 # Compilar e executar imediatamente (usa node, com fallback para bun)
+cargo run -- run examples/v05_demo.txr
 cargo run -- run examples/v04_demo.txr
 cargo run -- run examples/v03_demo.txr
 ```
@@ -80,3 +83,4 @@ load:main()
   - [examples/v02_demo.txr](./examples/v02_demo.txr) — `not`, `%`, `while`, `for`, `break`/`continue`, parâmetros e `vars` local
   - [examples/v03_demo.txr](./examples/v03_demo.txr) — funções puras/recursivas (`fn`), `fn` em `let` e cancelamento com `AbortController`
   - [examples/v04_demo.txr](./examples/v04_demo.txr) — listas tipadas 1D (`list<T>`), módulo `list:`, `for-in` e `fn` com listas
+  - [examples/v05_demo.txr](./examples/v05_demo.txr) — registros tipados (`struct`), acesso/mutação de campos, `list<Struct>`, `fn` pura e `let` reativo

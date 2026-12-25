@@ -8,6 +8,7 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TopLevelItem {
     VarsBlock(Vec<VarDecl>),
+    StructDef(StructDef),
     Block(BlockDef),
     FnDef(FnDef),
     Stmt(Stmt),
@@ -20,6 +21,7 @@ pub enum VarType {
     Char,
     Bool,
     List(Box<VarType>),
+    Struct(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +29,19 @@ pub struct VarDecl {
     pub var_type: VarType,
     pub names: Vec<String>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<VarDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccessStep {
+    Field(String),
+    Index(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +88,12 @@ pub enum Stmt {
     AttributeIndex {
         target: String,
         index: Expr,
+        value: Expr,
+        span: Span,
+    },
+    AttributePath {
+        target: String,
+        steps: Vec<AccessStep>,
         value: Expr,
         span: Span,
     },
@@ -225,5 +246,13 @@ pub enum ExprKind {
     Index {
         target: Box<Expr>,
         index: Box<Expr>,
+    },
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    FieldAccess {
+        target: Box<Expr>,
+        field: String,
     },
 }

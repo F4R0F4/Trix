@@ -21,7 +21,7 @@ pub fn check_let_cycles(
 
     for item in &program.items {
         match item {
-            TopLevelItem::VarsBlock(_) | TopLevelItem::FnDef(_) => {}
+            TopLevelItem::VarsBlock(_) | TopLevelItem::FnDef(_) | TopLevelItem::StructDef(_) => {}
             TopLevelItem::Block(block) => {
                 collect_stmts(&block.body, false, &mut deps, &mut target_spans, &mut errors)
             }
@@ -154,6 +154,14 @@ fn collect_expr_idents(expr: &Expr, out: &mut HashSet<String>) {
         ExprKind::Index { target, index } => {
             collect_expr_idents(target, out);
             collect_expr_idents(index, out);
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, val) in fields {
+                collect_expr_idents(val, out);
+            }
+        }
+        ExprKind::FieldAccess { target, .. } => {
+            collect_expr_idents(target, out);
         }
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) => {}
     }

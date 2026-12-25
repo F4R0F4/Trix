@@ -13,6 +13,7 @@ pub enum TokenKind {
     Char,
     Bool,
     List,
+    Struct,
     Let,
     Attribute,
     If,
@@ -62,6 +63,7 @@ pub enum TokenKind {
     Slash,   // /
     Percent, // %
     DotDot,  // ..
+    Dot,     // .
     Arrow,   // ->
 
     // Controle
@@ -246,15 +248,7 @@ impl<'a> Lexer<'a> {
                         self.advance();
                         tokens.push(self.make_token(TokenKind::DotDot, start, line, col));
                     } else {
-                        return Err(LexError {
-                            message: "Caractere inesperado '.' (esperado '..')".to_string(),
-                            span: Span {
-                                start,
-                                end: self.pos,
-                            },
-                            line,
-                            col,
-                        });
+                        tokens.push(self.make_token(TokenKind::Dot, start, line, col));
                     }
                 }
 
@@ -280,6 +274,7 @@ impl<'a> Lexer<'a> {
                         "char" => TokenKind::Char,
                         "bool" => TokenKind::Bool,
                         "list" => TokenKind::List,
+                        "struct" => TokenKind::Struct,
                         "let" => TokenKind::Let,
                         "attribute" => TokenKind::Attribute,
                         "if" => TokenKind::If,
@@ -643,7 +638,36 @@ mod tests {
                 TokenKind::Eof,
             ]
         );
-        assert!(Lexer::new(".").tokenize().is_err());
+        assert_eq!(kinds("."), vec![TokenKind::Dot, TokenKind::Eof]);
+    }
+
+    #[test]
+    fn struct_and_dot_tokens() {
+        assert_eq!(
+            kinds("struct User( text: name ) user.name users[0].age 0..10"),
+            vec![
+                TokenKind::Struct,
+                TokenKind::Ident("User".into()),
+                TokenKind::LParen,
+                TokenKind::Text,
+                TokenKind::Colon,
+                TokenKind::Ident("name".into()),
+                TokenKind::RParen,
+                TokenKind::Ident("user".into()),
+                TokenKind::Dot,
+                TokenKind::Ident("name".into()),
+                TokenKind::Ident("users".into()),
+                TokenKind::LBracket,
+                TokenKind::Number(0.0),
+                TokenKind::RBracket,
+                TokenKind::Dot,
+                TokenKind::Ident("age".into()),
+                TokenKind::Number(0.0),
+                TokenKind::DotDot,
+                TokenKind::Number(10.0),
+                TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

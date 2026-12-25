@@ -968,3 +968,304 @@ main(
     let errs_fn = analyze_src(cycle_fn).unwrap_err();
     assert!(errs_fn.iter().any(|e| e.message.contains("Ciclo")));
 }
+
+#[test]
+fn accepts_valid_structs_nested_lists_fn_and_let() {
+    let src = r#"
+struct Address(
+  text: city
+  num: zip
+)
+
+struct User(
+  text: name
+  num: age
+  bool: active
+  list<text>: tags
+  Address: addr
+)
+
+fn makeUser(text: name, num: age, text: city) -> User (
+  vars(
+    User: local
+  )
+  attribute:local = User()
+  attribute:local.name = name
+  attribute:local.age = age
+  attribute:local.active = true
+  attribute:local.tags = ['member']
+  attribute:local.addr = Address(zip = 12345, city = city)
+  return local
+)
+
+fn sumAges(list<User>: xs) -> num (
+  vars(
+    num: acc
+  )
+  for (u in xs) (
+    attribute:acc = acc + u.age
+  )
+  return acc
+)
+
+fn isAdult(User: u) -> bool (
+  return u.age >= 18
+)
+
+vars(
+  User: user, emptyUser
+  list<User>: users
+  num: nextAge, totalAges
+  bool: adult
+)
+
+showUser(User: u)(
+  console:printLine('User: ' (u.name) ' from ' (u.addr.city))
+)
+
+main(
+  let (user.age + 1 = nextAge)
+  let (isAdult(user) = adult)
+  let (sumAges(users) = totalAges)
+
+  attribute:emptyUser = User()
+  attribute:user = User(active = true, age = 25, name = 'Ana', tags = [], addr = Address(city = 'SP', zip = 1000))
+  attribute:user.age = 18
+  attribute:users = [user, makeUser('Beto', 30, 'RJ')]
+  attribute:users[0].age = 20
+
+  for (u in users) (
+    console:printLine(u.name)
+  )
+
+  load:showUser(user)
+  console:printLine('nextAge=' nextAge ', adult=' adult ', totalAges=' totalAges)
+)
+
+load:main()
+"#;
+    let ctx = analyze_src(src).expect("structs v0.5 válidas devem passar na análise semântica");
+    assert!(ctx.symbols.structs.contains_key("Address"));
+    assert!(ctx.symbols.structs.contains_key("User"));
+    assert!(ctx.let_deps["nextAge"].contains("user"));
+    assert!(ctx.let_deps["adult"].contains("user"));
+    assert!(ctx.let_deps["totalAges"].contains("users"));
+}
+
+#[test]
+fn rejects_struct_cycles_duplicates_and_name_collisions() {
+    // Ciclo direto Node -> Node
+    let self_cycle = r#"
+struct Node(
+  num: value
+  Node: next
+)
+"#;
+    let errs_self = analyze_src(self_cycle).unwrap_err();
+    assert!(errs_self.iter().any(|e| e.message.contains("Ciclo")));
+
+    // Ciclo indireto A -> B -> A
+    let indirect_cycle = r#"
+struct A(
+  B: b
+)
+struct B(
+  A: a
+)
+"#;
+    let errs_ind = analyze_src(indirect_cycle).unwrap_err();
+    assert!(errs_ind.iter().any(|e| e.message.contains("Ciclo")));
+
+    // Struct duplicada
+    let dup_struct = r#"
+struct User(
+  text: name
+)
+struct User(
+  num: age
+)
+"#;
+    assert!(analyze_src(dup_struct).is_err());
+
+    // Campo duplicado na mesma struct
+    let dup_field = r#"
+struct User(
+  text: name
+  num: name
+)
+"#;
+    assert!(analyze_src(dup_field).is_err());
+
+    // Colisão struct vs vars
+    let vs_var = r#"
+struct User(
+  text: name
+)
+vars(
+  num: User
+)
+"#;
+    assert!(analyze_src(vs_var).is_err());
+
+    // Colisão struct vs block
+    let vs_block = r#"
+struct User(
+  text: name
+)
+User(
+  console:printLine('hi')
+)
+"#;
+    assert!(analyze_src(vs_block).is_err());
+
+    // Colisão struct vs fn
+    let vs_fn = r#"
+struct User(
+  text: name
+)
+fn User() -> num (
+  return 1
+)
+"#;
+    assert!(analyze_src(vs_fn).is_err());
+}
+
+#[test]
+fn rejects_invalid_struct_literals() {
+    // Campo faltando
+    let missing_field = r#"
+struct User(
+  text: name
+  num: age
+)
+vars(
+  User: u
+)
+main(
+  attribute:u = User(name = 'Ana')
+)
+"#;
+    assert!(analyze_src(missing_field).is_err());
+
+    // Campo desconhecido
+    let unknown_field = r#"
+struct User(
+  text: name
+  num: age
+)
+vars(
+  User: u
+)
+main(
+  attribute:u = User(name = 'Ana', age = 25, extra = true)
+)
+"#;
+    assert!(analyze_src(unknown_field).is_err());
+
+    // Campo duplicado no literal
+    let dup_lit_field = r#"
+struct User(
+  text: name
+  num: age
+)
+vars(
+  User: u
+)
+main(
+  attribute:u = User(name = 'Ana', name = 'Beto', age = 25)
+)
+"#;
+    assert!(analyze_src(dup_lit_field).is_err());
+
+    // Tipo errado no literal
+    let wrong_field_type = r#"
+struct User(
+  text: name
+  num: age
+)
+vars(
+  User: u
+)
+main(
+  attribute:u = User(name = 'Ana', age = 'vinte')
+)
+"#;
+    assert!(analyze_src(wrong_field_type).is_err());
+}
+
+#[test]
+fn rejects_illegal_struct_field_mutations_and_let_cycles() {
+    // attribute:u.age = 18 em parâmetro de fn
+    let mutate_fn_param = r#"
+struct User(
+  num: age
+)
+fn bad(User: u) -> num (
+  attribute:u.age = 18
+  return u.age
+)
+"#;
+    assert!(analyze_src(mutate_fn_param).is_err());
+
+    // attribute:u.age = 18 em parâmetro de bloco
+    let mutate_block_param = r#"
+struct User(
+  num: age
+)
+worker(User: u)(
+  attribute:u.age = 18
+)
+"#;
+    assert!(analyze_src(mutate_block_param).is_err());
+
+    // attribute:u.age = 18 em variável de for
+    let mutate_for_var = r#"
+struct User(
+  num: age
+)
+vars(
+  list<User>: users
+)
+main(
+  for (u in users) (
+    attribute:u.age = 18
+  )
+)
+"#;
+    assert!(analyze_src(mutate_for_var).is_err());
+
+    // attribute:u.age = 18 em global dentro de fn
+    let mutate_global_in_fn = r#"
+struct User(
+  num: age
+)
+vars(
+  User: u
+)
+fn badGlobal() -> num (
+  attribute:u.age = 18
+  return 0
+)
+"#;
+    assert!(analyze_src(mutate_global_in_fn).is_err());
+
+    // Ciclo em let via campo de struct: let (u.age + 1 = x) e let (makeUser(x) = u)
+    let let_cycle_struct = r#"
+struct User(
+  num: age
+)
+fn makeUser(num: a) -> User (
+  return User(age = a)
+)
+vars(
+  User: u
+  num: x
+)
+main(
+  let (u.age + 1 = x)
+  let (makeUser(x) = u)
+)
+"#;
+    let errs = analyze_src(let_cycle_struct).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("Ciclo")));
+}

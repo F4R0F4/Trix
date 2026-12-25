@@ -1,4 +1,4 @@
-# Contexto do Projeto — Trix (`.txr`) v0.4
+# Contexto do Projeto — Trix (`.txr`) v0.5
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
@@ -8,7 +8,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.4.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v0.5.0`
 - **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -17,6 +17,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Ciclo de vida explícito de blocos (`load:` idempotente e `kill:` com cancelamento real via `AbortController`).
   - Funções puras tipadas (`fn`/`return`) síncronas com recursão direta/indireta e checagem de retorno garantido.
   - Listas tipadas 1D (`list<T>`), módulo nativo síncrono `list:` e iteração `for (item in lista)` com `RangeError` explícito em runtime.
+  - Registros tipados (`struct`), construtores nomeados (`Nome(campo = val)`) e padrão (`Nome()`), acesso/escrita encadeada de campos (`.`) e `list<Struct>`.
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -25,22 +26,22 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule`
-- **`cargo test`:** **73/73 testes passando**, **0 erros**, **0 warnings**:
+- **`cargo test`:** **80/80 testes passando**, **0 erros**, **0 warnings**:
   - `src/diagnostics.rs` (`diagnostics::tests`): **3/3 ok**
-  - `src/lexer.rs` (`lexer::tests`): **11/11 ok**
-  - `tests/parser_tests.rs`: **17/17 ok**
-  - `tests/semantic_tests.rs`: **32/32 ok**
-  - `tests/codegen_tests.rs`: **10/10 ok**
-- **Recursos `v0.4` implementados e validados no Node.js:**
-  - **Listas tipadas 1D (`list<T>`):** `list<num>`, `list<text>`, `list<char>`, `list<bool>` (listas aninhadas `list<list<T>>` rejeitadas no parser); literais homogêneos `[a, b, c]` e inferência de `[]` por contexto (`attribute:`, `return`, argumentos de `fn`/`load:`, `list:concat`, etc.).
-  - **Indexação segura:** leitura `xs[i]` (`_list.get`) e escrita `attribute:xs[i] = valor` (`_list.set`, exigindo alvo mutável e índice `num`) com `RangeError` explícito em runtime para índices fora dos limites ou não inteiros.
-  - **Módulo nativo síncrono `list:`** (sem `await`, permitido em `fn` conforme mutabilidade): `list:len`, `list:push`, `list:pop` (`RangeError` em lista vazia), `list:clear`, `list:slice` e `list:concat`.
-  - **Iteração `for-in` sobre listas:** `for (item in lista) ( ... )` convivendo com `for (i in 0..10)`, com `item: T` somente-leitura, escopo local e sem shadowing.
-  - **Integração com `fn` e `let`:** `fn` pode receber/retornar `list<T>` e mutar apenas listas locais da própria `fn`; fórmulas `let` rastreiam dependências em listas, indexação e `list:*` para detecção de ciclos.
-  - **Documentação:** `README.md` criado em português e `examples/v04_demo.txr` adicionado.
-- **Recursos `v0.3` e `v0.2` preservados sem regressão:**
-  - Funções puras (`fn` / `return` / `->`), cancelamento real de `kill:` (`AbortController`), operadores `not` e `%`, loops `while`/`for` com `break`/`continue`, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + trecho `^~~~`, CLI `trix run`, e blocos com parâmetros + escopo local.
+  - `src/lexer.rs` (`lexer::tests`): **12/12 ok**
+  - `tests/parser_tests.rs`: **18/18 ok**
+  - `tests/semantic_tests.rs`: **36/36 ok**
+  - `tests/codegen_tests.rs`: **11/11 ok**
+- **Recursos `v0.5` implementados e validados no Node.js:**
+  - **Registros tipados (`struct`):** declaração de topo `struct Nome( ... )` com campos escalares, `list<T>` ou outras `struct`, validação de existência de tipos, rejeição de duplicatas/colisões com `vars`/`block`/`fn` e detecção estática de ciclos entre structs (DFS 3-cores).
+  - **Construção e valores padrão:** literal nomeado `User(name = 'Ana', age = 25, active = true)` (ordem livre, todos os campos obrigatórios, sem duplicatas/desconhecidos, com inferência de `[]` por campo) e construtor padrão `User()` compilado para fábrica determinística `_default_User()`.
+  - **Acesso e mutação de campos:** leitura encadeável (`user.name`, `users[0].name`, `u.profile.role`) e escrita `attribute:user.age = 18` / `attribute:users[0].age = 18` (`Stmt::AttributePath`) com checagem de mutabilidade (proibida em parâmetros, variáveis `for`, alvos `let` e globais dentro de `fn`).
+  - **Integração com `list<Struct>`, blocos, `fn` e `let`:** suporte a `list<User>` + `for (u in users)`, blocos com parâmetro struct `showUser(User: u)( ... )` sem conflito com `modulo:acao(...)`, `fn` pura recebendo/retornando `struct` e mutando apenas `vars( User: local )`, e fórmulas `let` rastreando campos de struct no grafo de dependências.
+  - **Exemplos e documentação:** `examples/v05_demo.txr` adicionado e `README.md` atualizado para `v0.5.0`.
+- **Recursos `v0.4`, `v0.3` e `v0.2` preservados sem regressão:**
+  - Listas tipadas 1D (`list<T>`), módulo síncrono `list:`, indexação segura (`RangeError`), `for-in` sobre listas, funções puras (`fn` / `return` / `->`), cancelamento real de `kill:` (`AbortController`), operadores `not` e `%`, loops `while`/`for` com `break`/`continue`, travas `let` vs `attribute:`, diagnósticos com `linha:coluna` + trecho `^~~~`, CLI `trix run`, e blocos com parâmetros + escopo local.
 - **Exemplos validados no Node.js:**
+  - `examples/v05_demo.txr` via `cargo run -- run examples/v05_demo.txr` → `status = 0`, imprime `guest active=false, nextAge=27, sumAges=52`, `showUser -> Ana (26) role=lead tags=3`, `user: Ana age=26 role=dev`, `user: Ana age=26 role=lead`.
   - `examples/v04_demo.txr` via `cargo run -- run examples/v04_demo.txr` → `status = 0`, imprime `popped=40, len=3, total=65`, `combined len=5, sub len=3`, `sub: 20/30/50`, `name: Ana/Beto/Clara`.
   - `RangeError` em runtime validado para acesso fora dos limites (`List index out of bounds`) e `list:pop` em lista vazia (`Cannot pop from empty list`).
   - `examples/v03_demo.txr` via `cargo run -- run examples/v03_demo.txr` → `status = 0`, imprime `answer=42, sum=15, 5!=120`, `worker step 1`, `worker step 2`, `stopper: aborting worker`, `main done` (cancelando `worker` antes dos passos 3–5).
@@ -54,45 +55,46 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 ```text
 trix/
-├── Cargo.toml                 # Pacote `trix` v0.4.0, edition 2021, sem dependências externas
+├── Cargo.toml                 # Pacote `trix` v0.5.0, edition 2021, sem dependências externas
 ├── README.md                  # Apresentação, instalação, uso da CLI e exemplo rápido em português
-├── SPEC.md                    # Especificação oficial da linguagem v0.4
+├── SPEC.md                    # Especificação oficial da linguagem v0.5
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
 │   ├── v02_demo.txr           # Demo v0.2 (not, %, while, for, break/continue, parâmetros e vars local)
 │   ├── v03_demo.txr           # Demo v0.3 (fn pura/recursiva, fn em let, kill: com AbortController)
-│   └── v04_demo.txr           # Demo v0.4 (list<T> 1D, módulo list:, indexação, for-in, fn com listas)
+│   ├── v04_demo.txr           # Demo v0.4 (list<T> 1D, módulo list:, indexação, for-in, fn com listas)
+│   └── v05_demo.txr           # Demo v0.5 (struct, acesso/escrita de campos, list<Struct>, fn pura e let reativo)
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
 ├── src/
 │   ├── lib.rs                 # Expõe `pub mod codegen, diagnostics, lexer, parser, semantic`
 │   ├── main.rs                # CLI: `trix <arquivo.txr> [saida.mjs]` e `trix run <arquivo.txr> [saida.mjs]`
 │   ├── diagnostics.rs         # Conversão `Span` -> `line:col` + formatação com trecho `^~~~` (3 testes)
-│   ├── lexer.rs               # Tokenização com Span em bytes UTF-8, erros precisos + 11 testes unitários
+│   ├── lexer.rs               # Tokenização com Span em bytes UTF-8, erros precisos + 12 testes unitários
 │   ├── parser/
 │   │   ├── mod.rs
-│   │   ├── ast.rs             # AST v0.4 (`VarType::List`, `ForSource::{Range, Iterable}`, `Stmt::AttributeIndex`, `ExprKind::{ListLit, Index}`, etc.)
-│   │   └── parser.rs          # Recursive descent parser com precedência explícita e rejeição de `list<list<T>>`
+│   │   ├── ast.rs             # AST v0.5 (`VarType::Struct`, `StructDef`, `AccessStep`, `Stmt::AttributePath`, `ExprKind::{StructLit, FieldAccess}`, etc.)
+│   │   └── parser.rs          # Recursive descent parser com precedência explícita, `struct`, `.` encadeado e rejeição de `list<list<T>>`
 │   ├── semantic/
 │   │   ├── mod.rs             # `SemanticContext` (`#[derive(Debug)]`) e `analyze()`
-│   │   ├── symbols.rs         # `SymbolTable` (`vars`, `blocks`, `functions: HashMap<String, FnSig>`, rejeita colisões)
-│   │   ├── type_checker.rs    # Verificação estática, inferência de `[]`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
-│   │   └── dependency.rs      # Grafo de dependências de `let` (incluindo listas, indexação e `FnCall`) e detecção de ciclos via DFS
+│   │   ├── symbols.rs         # `SymbolTable` (`vars`, `blocks`, `functions`, `structs` com detecção de ciclos via DFS 3-cores)
+│   │   ├── type_checker.rs    # Verificação estática, structs, inferência de `[]`, pureza/mutabilidade `list:`, retorno garantido, escopo local + `console:`
+│   │   └── dependency.rs      # Grafo de dependências de `let` (incluindo structs, campos, listas, indexação e `FnCall`) e detecção de ciclos via DFS
 │   └── codegen/
 │       ├── mod.rs
-│       └── javascript.rs      # Emite ESModule com `state`, getters lazy, `_fn_*`, `_local_*`, `_active` (`Map`/`AbortController`), `_console` e `_list`
+│       └── javascript.rs      # Emite ESModule com `_default_*`, `state`, getters lazy, `_fn_*`, `_local_*`, `_active`, `_console` e `_list`
 └── tests/
-    ├── parser_tests.rs        # 17 testes de integração do parser
-    ├── semantic_tests.rs      # 32 testes de integração (tipos, símbolos, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
-    └── codegen_tests.rs       # 10 testes de integração do JS gerado
+    ├── parser_tests.rs        # 18 testes de integração do parser
+    ├── semantic_tests.rs      # 36 testes de integração (tipos, símbolos, structs, listas 1D, pureza/retorno `fn`, escopo local, módulos, ciclos `let`)
+    └── codegen_tests.rs       # 11 testes de integração do JS gerado
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
 
 ---
 
-## 4. Regras Arquiteturais Invioláveis (`v0.4`)
+## 4. Regras Arquiteturais Invioláveis (`v0.5`)
 
 ### Lexer (`src/lexer.rs`)
 - `Lexer<'a>` trabalha diretamente sobre `&'a str`, avançando por `ch.len_utf8()`.
@@ -105,7 +107,7 @@ trix/
   - Strings não fechadas reportam linha/coluna de abertura e de EOF.
 - Números IEEE 754 `f64`: rejeita `12.` (ponto sem dígito após) e `12.34.56` (múltiplos pontos), avançando antes de retornar erro para manter `Span` exato.
 - Identificadores aceitam Unicode (`is_alphabetic() || '_'`, continuação `is_alphanumeric() || '_'`).
-- As 26 palavras reservadas ASCII (incluindo `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas e indexação), `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- As 27 palavras reservadas ASCII (incluindo `struct` da `v0.5`, `list` da `v0.4` e `fn`/`return` da `v0.3`): `vars`, `num`, `text`, `char`, `bool`, `list`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`, além dos delimitadores/operadores especiais `[` `]` (listas e indexação), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 
 ### Parser (`src/parser/`)
 - Toda expressão retorna `Expr { kind: ExprKind, span: Span }`.
@@ -206,7 +208,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v0.2** | Loops (`while` / `for`), `not` e `%`, blocos com parâmetros e escopo local, travas `let` vs `attribute:`, erros com linha/coluna + trecho, `trix run` | **Concluída** |
 | **v0.3** | Cancelamento real em `kill:` via `AbortController`, funções puras tipadas (`fn`/`return`/`->`) com recursão e retorno garantido | **Concluída** |
 | **v0.4** | Listas tipadas 1D (`list<T>`), módulo nativo síncrono `list:`, indexação segura com `RangeError`, `for-in` sobre listas e `README.md` | **Concluída** |
-| **v0.5 / v1.0** | `struct`/objetos, múltiplos arquivos `.txr`, tratamento de erros, interop JS/npm tipada, stdlib básica (`file:`, `http:`, `json:`, `math:`, `time:`), extensão VS Code, LSP em Rust (`tower-lsp`), source maps e `trix fmt` | **Próximos passos** |
+| **v0.5** | Registros tipados (`struct`), acesso/atribuição de campos (`.`), fábricas `_default_*`, `list<Struct>`, `fn` pura e `let` reativo com structs | **Concluída** |
+| **v0.6 / v1.0** | Múltiplos arquivos `.txr`, listas multidimensionais (`list<list<T>>`), tratamento de erros, interop JS/npm tipada, stdlib básica (`file:`, `http:`, `json:`, `math:`, `time:`), extensão VS Code, LSP em Rust (`tower-lsp`), source maps e `trix fmt` | **Próximos passos** |
 
 ---
 

@@ -9,6 +9,29 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
     out.push_str(RUNTIME_JS);
     out.push('\n');
 
+    // Funções fábrica para valores padrão de structs
+    let struct_names: HashSet<String> = ctx.symbols.structs.keys().cloned().collect();
+    let mut structs: Vec<(&String, &crate::semantic::symbols::StructInfo)> =
+        ctx.symbols.structs.iter().collect();
+    structs.sort_by_key(|(name, _)| *name);
+    for (name, info) in structs {
+        let fields_js = info
+            .fields
+            .iter()
+            .map(|(fname, fty)| format!("{fname}: {}", default_value_js(fty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if fields_js.is_empty() {
+            out.push_str(&format!(
+                "function _default_{name}() {{\n  return {{}};\n}}\n\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "function _default_{name}() {{\n  return {{ {fields_js} }};\n}}\n\n"
+            ));
+        }
+    }
+
     // Estado global reativo (vars) + getters lazy (let)
     let let_targets: HashSet<String> = ctx.let_deps.keys().cloned().collect();
     out.push_str("const state = {\n");
@@ -29,14 +52,14 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
         match item {
             TopLevelItem::Block(b) => collect_formulas(&b.body, &mut formulas),
             TopLevelItem::Stmt(s) => collect_formula_stmt(s, &mut formulas),
-            TopLevelItem::VarsBlock(_) | TopLevelItem::FnDef(_) => {}
+            TopLevelItem::VarsBlock(_) | TopLevelItem::FnDef(_) | TopLevelItem::StructDef(_) => {}
         }
     }
     let empty_locals = HashSet::new();
     for (target, expr) in formulas {
         out.push_str(&format!(
             "  get {target}() {{ return {}; }},\n",
-            emit_expr(expr, &empty_locals, false)
+            emit_expr(expr, &empty_locals, &struct_names, false)
         ));
     }
     out.push_str("};\n\n");
@@ -68,6 +91,7 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
                     1,
                     &mut loop_counter,
                     &mut locals,
+                    &struct_names,
                 ));
             }
             out.push_str("}\n\n");
@@ -103,6 +127,7 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
                     2,
                     &mut loop_counter,
                     &mut locals,
+                    &struct_names,
                 ));
             }
             out.push_str("  } finally {\n");
@@ -127,6 +152,7 @@ pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
                 1,
                 &mut loop_counter,
                 &mut entry_locals,
+                &struct_names,
             ));
         }
     }
@@ -161,12 +187,13 @@ fn collect_formula_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<(&'a str, &'a Expr)>) 
     }
 }
 
-fn default_value_js(var_type: &VarType) -> &'static str {
+fn default_value_js(var_type: &VarType) -> String {
     match var_type {
-        VarType::Num => "0",
-        VarType::Text | VarType::Char => "\"\"",
-        VarType::Bool => "false",
-        VarType::List(_) => "[]",
+        VarType::Num => "0".to_string(),
+        VarType::Text | VarType::Char => "\"\"".to_string(),
+        VarType::Bool => "false".to_string(),
+        VarType::List(_) => "[]".to_string(),
+        VarType::Struct(name) => format!("_default_{name}()"),
     }
 }
 
@@ -214,6 +241,8 @@ fn expr_contains_call(expr: &Expr) -> bool {
         ExprKind::Index { target, index } => {
             expr_contains_call(target) || expr_contains_call(index)
         }
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_call(e)),
+        ExprKind::FieldAccess { target, .. } => expr_contains_call(target),
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {
             false
         }
@@ -225,11 +254,12 @@ fn emit_call_expr(
     action: &str,
     args: &[CallArg],
     locals: &HashSet<String>,
+    struct_names: &HashSet<String>,
     in_block: bool,
 ) -> String {
     let mut emitted = args
         .iter()
-        .map(|a| emit_call_arg(a, locals, in_block))
+        .map(|a| emit_call_arg(a, locals, struct_names, in_block))
         .collect::<Vec<_>>();
     if in_block && is_abortable_console_read(module, action) {
         if emitted.is_empty() {
@@ -248,6 +278,7 @@ fn emit_stmt(
     indent: usize,
     loop_counter: &mut usize,
     locals: &mut HashSet<String>,
+    struct_names: &HashSet<String>,
 ) -> String {
     let pad = "  ".repeat(indent);
     match stmt {
@@ -264,7 +295,10 @@ fn emit_stmt(
         }
         Stmt::Attribute { target, value, .. } => {
             let target_ref = var_ref(target, locals);
-            let mut out = format!("{pad}{target_ref} = {};\n", emit_expr(value, locals, in_block));
+            let mut out = format!(
+                "{pad}{target_ref} = {};\n",
+                emit_expr(value, locals, struct_names, in_block)
+            );
             if in_block && expr_contains_call(value) {
                 out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
@@ -277,10 +311,51 @@ fn emit_stmt(
             ..
         } => {
             let target_ref = var_ref(target, locals);
-            let idx_js = emit_expr(index, locals, in_block);
-            let val_js = emit_expr(value, locals, in_block);
+            let idx_js = emit_expr(index, locals, struct_names, in_block);
+            let val_js = emit_expr(value, locals, struct_names, in_block);
             let mut out = format!("{pad}_list.set({target_ref}, {idx_js}, {val_js});\n");
             if in_block && (expr_contains_call(index) || expr_contains_call(value)) {
+                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            }
+            out
+        }
+        Stmt::AttributePath {
+            target,
+            steps,
+            value,
+            ..
+        } => {
+            let Some((last, prefix)) = steps.split_last() else {
+                return String::new();
+            };
+            let mut base = var_ref(target, locals);
+            let mut has_async = expr_contains_call(value);
+            for step in prefix {
+                match step {
+                    AccessStep::Field(f) => {
+                        base = format!("{base}.{f}");
+                    }
+                    AccessStep::Index(idx) => {
+                        if expr_contains_call(idx) {
+                            has_async = true;
+                        }
+                        let idx_js = emit_expr(idx, locals, struct_names, in_block);
+                        base = format!("_list.get({base}, {idx_js})");
+                    }
+                }
+            }
+            let val_js = emit_expr(value, locals, struct_names, in_block);
+            let mut out = match last {
+                AccessStep::Field(f) => format!("{pad}{base}.{f} = {val_js};\n"),
+                AccessStep::Index(idx) => {
+                    if expr_contains_call(idx) {
+                        has_async = true;
+                    }
+                    let idx_js = emit_expr(idx, locals, struct_names, in_block);
+                    format!("{pad}_list.set({base}, {idx_js}, {val_js});\n")
+                }
+            };
+            if in_block && has_async {
                 out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
             out
@@ -292,7 +367,7 @@ fn emit_stmt(
         Stmt::Load { target, args, .. } => {
             let emitted_args = args
                 .iter()
-                .map(|a| emit_expr(a, locals, in_block))
+                .map(|a| emit_expr(a, locals, struct_names, in_block))
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut out = format!("{pad}await _block_{target}({emitted_args});\n");
@@ -316,7 +391,7 @@ fn emit_stmt(
             args,
             ..
         } => {
-            let call_js = emit_call_expr(module, action, args, locals, in_block);
+            let call_js = emit_call_expr(module, action, args, locals, struct_names, in_block);
             if module == "list" {
                 let mut out = format!("{pad}{call_js};\n");
                 let has_async_arg = args.iter().any(|arg| match arg {
@@ -345,6 +420,7 @@ fn emit_stmt(
                     indent,
                     loop_counter,
                     locals,
+                    struct_names,
                 ));
             }
             out
@@ -355,7 +431,7 @@ fn emit_stmt(
             else_body,
             ..
         } => {
-            let cond_js = emit_condition(condition, locals, in_block);
+            let cond_js = emit_condition(condition, locals, struct_names, in_block);
             let mut out = if in_block && condition_contains_call(condition) {
                 let id = *loop_counter;
                 *loop_counter += 1;
@@ -373,6 +449,7 @@ fn emit_stmt(
                     indent + 1,
                     loop_counter,
                     locals,
+                    struct_names,
                 ));
             }
             if let Some(else_stmts) = else_body {
@@ -385,6 +462,7 @@ fn emit_stmt(
                         indent + 1,
                         loop_counter,
                         locals,
+                        struct_names,
                     ));
                 }
             }
@@ -396,7 +474,7 @@ fn emit_stmt(
         } => {
             let mut out = format!(
                 "{pad}while ({}) {{\n",
-                emit_condition(condition, locals, in_block)
+                emit_condition(condition, locals, struct_names, in_block)
             );
             if in_block {
                 let inner_pad = "  ".repeat(indent + 1);
@@ -410,6 +488,7 @@ fn emit_stmt(
                     indent + 1,
                     loop_counter,
                     locals,
+                    struct_names,
                 ));
             }
             out.push_str(&format!("{pad}}}\n"));
@@ -422,8 +501,8 @@ fn emit_stmt(
             ..
         } => match source {
             ForSource::Range { start, end } => {
-                let start_js = emit_expr(start, locals, in_block);
-                let end_js = emit_expr(end, locals, in_block);
+                let start_js = emit_expr(start, locals, struct_names, in_block);
+                let end_js = emit_expr(end, locals, struct_names, in_block);
                 let id = *loop_counter;
                 *loop_counter += 1;
                 let inner_pad = "  ".repeat(indent + 1);
@@ -445,6 +524,7 @@ fn emit_stmt(
                         indent + 2,
                         loop_counter,
                         locals,
+                        struct_names,
                     ));
                 }
                 if inserted {
@@ -455,7 +535,7 @@ fn emit_stmt(
                 out
             }
             ForSource::Iterable(expr) => {
-                let expr_js = emit_expr(expr, locals, in_block);
+                let expr_js = emit_expr(expr, locals, struct_names, in_block);
                 let body_pad = "  ".repeat(indent + 1);
                 let mut out = format!("{pad}for (const _local_{var} of {expr_js}) {{\n");
                 if in_block {
@@ -470,6 +550,7 @@ fn emit_stmt(
                         indent + 1,
                         loop_counter,
                         locals,
+                        struct_names,
                     ));
                 }
                 if inserted {
@@ -482,14 +563,22 @@ fn emit_stmt(
         Stmt::Break { .. } => format!("{pad}break;\n"),
         Stmt::Continue { .. } => format!("{pad}continue;\n"),
         Stmt::Return { value, .. } => {
-            format!("{pad}return {};\n", emit_expr(value, locals, in_block))
+            format!(
+                "{pad}return {};\n",
+                emit_expr(value, locals, struct_names, in_block)
+            )
         }
     }
 }
 
-fn emit_condition(cond: &Condition, locals: &HashSet<String>, in_block: bool) -> String {
+fn emit_condition(
+    cond: &Condition,
+    locals: &HashSet<String>,
+    struct_names: &HashSet<String>,
+    in_block: bool,
+) -> String {
     match cond {
-        Condition::Expr(e) => emit_expr(e, locals, in_block),
+        Condition::Expr(e) => emit_expr(e, locals, struct_names, in_block),
         Condition::Distributed {
             left,
             logic,
@@ -512,15 +601,20 @@ fn emit_condition(cond: &Condition, locals: &HashSet<String>, in_block: bool) ->
             };
             let left_ref = var_ref(left, locals);
             let right_ref = var_ref(right, locals);
-            let val_js = emit_expr(value, locals, in_block);
+            let val_js = emit_expr(value, locals, struct_names, in_block);
             format!("({left_ref} {op_js} {val_js}) {logic_js} ({right_ref} {op_js} {val_js})")
         }
     }
 }
 
-fn emit_call_arg(arg: &CallArg, locals: &HashSet<String>, in_block: bool) -> String {
+fn emit_call_arg(
+    arg: &CallArg,
+    locals: &HashSet<String>,
+    struct_names: &HashSet<String>,
+    in_block: bool,
+) -> String {
     match arg {
-        CallArg::Expr(e) => emit_expr(e, locals, in_block),
+        CallArg::Expr(e) => emit_expr(e, locals, struct_names, in_block),
         CallArg::Interpolated(parts) => {
             let mut tpl = String::from("`");
             for p in parts {
@@ -528,7 +622,7 @@ fn emit_call_arg(arg: &CallArg, locals: &HashSet<String>, in_block: bool) -> Str
                     ExprKind::StringLit(s) => tpl.push_str(&escape_template(s)),
                     _ => {
                         tpl.push_str("${");
-                        tpl.push_str(&emit_expr(p, locals, in_block));
+                        tpl.push_str(&emit_expr(p, locals, struct_names, in_block));
                         tpl.push('}');
                     }
                 }
@@ -539,7 +633,12 @@ fn emit_call_arg(arg: &CallArg, locals: &HashSet<String>, in_block: bool) -> Str
     }
 }
 
-fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
+fn emit_expr(
+    expr: &Expr,
+    locals: &HashSet<String>,
+    struct_names: &HashSet<String>,
+    in_block: bool,
+) -> String {
     match &expr.kind {
         ExprKind::Number(n) => n.to_string(),
         ExprKind::StringLit(s) => format!("\"{}\"", escape_double_quoted(s)),
@@ -549,20 +648,20 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
             op: UnaryOp::Neg,
             expr: inner,
         } => {
-            format!("(-{})", emit_expr(inner, locals, in_block))
+            format!("(-{})", emit_expr(inner, locals, struct_names, in_block))
         }
         ExprKind::Unary {
             op: UnaryOp::Not,
             expr: inner,
         } => {
-            format!("(!{})", emit_expr(inner, locals, in_block))
+            format!("(!{})", emit_expr(inner, locals, struct_names, in_block))
         }
         ExprKind::Call {
             module,
             action,
             args,
         } => {
-            let call_js = emit_call_expr(module, action, args, locals, in_block);
+            let call_js = emit_call_expr(module, action, args, locals, struct_names, in_block);
             if module == "list" {
                 call_js
             } else {
@@ -570,17 +669,44 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
             }
         }
         ExprKind::FnCall { name, args } => {
-            let emitted_args = args
-                .iter()
-                .map(|a| emit_expr(a, locals, in_block))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("_fn_{name}({emitted_args})")
+            if args.is_empty() && struct_names.contains(name) {
+                format!("_default_{name}()")
+            } else {
+                let emitted_args = args
+                    .iter()
+                    .map(|a| emit_expr(a, locals, struct_names, in_block))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("_fn_{name}({emitted_args})")
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            if fields.is_empty() {
+                "({})".to_string()
+            } else {
+                let emitted = fields
+                    .iter()
+                    .map(|(fname, fval)| {
+                        format!(
+                            "{fname}: {}",
+                            emit_expr(fval, locals, struct_names, in_block)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("({{ {emitted} }})")
+            }
+        }
+        ExprKind::FieldAccess { target, field } => {
+            format!(
+                "{}.{field}",
+                emit_expr(target, locals, struct_names, in_block)
+            )
         }
         ExprKind::ListLit(elems) => {
             let emitted = elems
                 .iter()
-                .map(|e| emit_expr(e, locals, in_block))
+                .map(|e| emit_expr(e, locals, struct_names, in_block))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("[{emitted}]")
@@ -588,8 +714,8 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
         ExprKind::Index { target, index } => {
             format!(
                 "_list.get({}, {})",
-                emit_expr(target, locals, in_block),
-                emit_expr(index, locals, in_block)
+                emit_expr(target, locals, struct_names, in_block),
+                emit_expr(index, locals, struct_names, in_block)
             )
         }
         ExprKind::Binary { left, op, right } => {
@@ -610,8 +736,8 @@ fn emit_expr(expr: &Expr, locals: &HashSet<String>, in_block: bool) -> String {
             };
             format!(
                 "({} {op_js} {})",
-                emit_expr(left, locals, in_block),
-                emit_expr(right, locals, in_block)
+                emit_expr(left, locals, struct_names, in_block),
+                emit_expr(right, locals, struct_names, in_block)
             )
         }
     }
