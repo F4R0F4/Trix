@@ -4,6 +4,16 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.0.1] - 2026-12-25
+
+### Adicionado
+- **Encadeamento `else if`:** suporte a `if ... then ... else if ... then ... else ... end` compartilhando um único `end` no parser (`src/parser/parser.rs`, desaçucarado em `Stmt::If` aninhado em `else_body` mantendo retrocompatibilidade total com `else\n  if ... end\nend`) e no formatador (`src/formatter.rs`, indentação determinística e idempotente).
+- **`list:removeAt(xs, idx) -> T`:** operação síncrona mutadora no módulo `list:` (aceita como instrução ou expressão e em caminhos mutáveis de `struct`/lista), com validação de inteiro/limites e `RangeError` explícito em runtime (`_list.removeAt` em `src/codegen/javascript.rs`) e autocomplete na extensão VS Code (`editors/vscode/extension.js`).
+
+### Alterado
+- **Isolamento de escopo em funções puras `fn` (`src/semantic/type_checker.rs`):** como funções puras não enxergam `state.*`, parâmetros, `vars(...)` locais, variáveis de `for` e de `catch` dentro de `fn` não colidem mais com `vars(...)` globais (preservando erro de shadowing no escopo local da própria `fn` e em blocos impuros).
+- **Exemplo `examples/task_manager/`:** menu refatorado com `else if`, nova opção `4) Remover` usando `list:removeAt` + persistência JSON (`5) Sair`), e parâmetro `targetId` em `findIndexById` (`models.txr`) exercitando o isolamento de escopo multi-arquivo.
+
 ## [1.0.0] - 2026-12-25
 
 ### Adicionado

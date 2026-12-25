@@ -1065,6 +1065,12 @@ const _list = {
     }
     return arr.pop();
   },
+  removeAt(arr, idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+      throw new RangeError(`List index out of bounds: ${idx} (length ${arr.length})`);
+    }
+    return arr.splice(idx, 1)[0];
+  },
   clear(arr) { arr.length = 0; },
   slice(arr, start, end) { return arr.slice(start, end); },
   concat(a, b) { return a.concat(b); },

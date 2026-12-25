@@ -1,4 +1,4 @@
-<> Gerenciador de Tarefas CLI (dogfooding real da Trix v1.0.0)
+<> Gerenciador de Tarefas CLI (dogfooding real da Trix v1.0.1)
 import './models.txr'
 import './storage.txr'
 
@@ -56,29 +56,41 @@ completeTask(
   end
 )
 
+removeTask(
+  vars(
+    num: idx
+    Task: removed
+  )
+  attribute:targetId = console:readNum('ID da tarefa para remover: ')
+  attribute:idx = findIndexById(tasks, targetId)
+  if idx < 0 then
+    console:printLine('Tarefa #' targetId ' não encontrada.')
+  else
+    attribute:removed = list:removeAt(tasks, idx)
+    load:saveTasks()
+    console:printLine('Tarefa #' (removed.id) ' removida: ' (removed.title))
+  end
+)
+
 menu(
   attribute:running = true
   while (running) (
     console:printLine('')
-    console:printLine('1) Listar  2) Adicionar  3) Concluir  4) Sair')
+    console:printLine('1) Listar  2) Adicionar  3) Concluir  4) Remover  5) Sair')
     attribute:option = console:readNum('Opção: ')
     if option == 1 then
       load:listTasks()
+    else if option == 2 then
+      load:addTask()
+    else if option == 3 then
+      load:completeTask()
+    else if option == 4 then
+      load:removeTask()
+    else if option == 5 then
+      console:printLine('Saindo... (total=' totalTasks ', concluidas=' doneTasks ', pendentes=' pendingTasks ')')
+      attribute:running = false | kill:menu()
     else
-      if option == 2 then
-        load:addTask()
-      else
-        if option == 3 then
-          load:completeTask()
-        else
-          if option == 4 then
-            console:printLine('Saindo... (total=' totalTasks ', concluidas=' doneTasks ', pendentes=' pendingTasks ')')
-            attribute:running = false | kill:menu()
-          else
-            console:printLine('Opção inválida.')
-          end
-        end
-      end
+      console:printLine('Opção inválida.')
     end
   )
 )

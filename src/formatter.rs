@@ -411,6 +411,53 @@ main(
     }
 
     #[test]
+    fn handles_else_if_chain_and_nested_multiline_else() {
+        let src = "\
+main(
+if option == 1 then
+console:printLine('1')
+    else   if option == 2 then
+console:printLine('2')
+  else if option == 3 then <> comentario
+console:printLine('3')
+else
+console:printLine('other')
+end
+
+if a == 1 then
+console:printLine('a')
+else
+if b == 2 then
+console:printLine('b')
+end
+end
+)";
+        let expected = "\
+main(
+  if option == 1 then
+    console:printLine('1')
+  else if option == 2 then
+    console:printLine('2')
+  else if option == 3 then <> comentario
+    console:printLine('3')
+  else
+    console:printLine('other')
+  end
+
+  if a == 1 then
+    console:printLine('a')
+  else
+    if b == 2 then
+      console:printLine('b')
+    end
+  end
+)
+";
+        let got = assert_idempotent(src);
+        assert_eq!(got, expected);
+    }
+
+    #[test]
     fn returns_error_on_invalid_syntax() {
         let err = format_source("vars(\n  num: x\n").unwrap_err();
         assert!(err.contains("Erro sintático"), "mensagem inesperada: {err}");

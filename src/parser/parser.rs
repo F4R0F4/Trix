@@ -529,6 +529,16 @@ impl Parser {
             }
 
             let else_body = if self.match_kind(&TokenKind::Else) {
+                if self.check(&TokenKind::If) {
+                    let nested_if = self.parse_if()?;
+                    let end = stmt_span(&nested_if).end;
+                    return Ok(Stmt::If {
+                        condition,
+                        then_body,
+                        else_body: Some(vec![nested_if]),
+                        span: Span { start, end },
+                    });
+                }
                 self.skip_newlines();
                 let mut body = Vec::new();
                 while !self.check(&TokenKind::End) && !self.is_eof() {
@@ -556,6 +566,16 @@ impl Parser {
             let then_body = vec![single];
 
             let else_body = if self.match_kind(&TokenKind::Else) {
+                if self.check(&TokenKind::If) {
+                    let nested_if = self.parse_if()?;
+                    let end = stmt_span(&nested_if).end;
+                    return Ok(Stmt::If {
+                        condition,
+                        then_body,
+                        else_body: Some(vec![nested_if]),
+                        span: Span { start, end },
+                    });
+                }
                 self.skip_newlines();
                 let mut body = Vec::new();
                 while !self.check(&TokenKind::End) && !self.is_eof() {

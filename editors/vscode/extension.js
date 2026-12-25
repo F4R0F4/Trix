@@ -71,6 +71,12 @@ const STDLIB_COMPLETIONS = {
       doc: "Remove e retorna o último elemento de `xs` (`RangeError` se vazia). (Mutador.)",
     },
     {
+      label: "removeAt",
+      insert: "removeAt(${1:xs}, ${2:idx})",
+      detail: "(xs: list<T>, idx: num) -> T",
+      doc: "Remove e retorna o elemento no índice `idx` de `xs` (`RangeError` se fora dos limites ou não inteiro; aceito como instrução ou expressão). (Mutador.)",
+    },
+    {
       label: "clear",
       insert: "clear(${1:xs})",
       detail: "(list<T>) -> void",

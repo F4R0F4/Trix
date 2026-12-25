@@ -455,3 +455,42 @@ load:main()
     assert!(block_js.contains("const _throw_0 = (await _file.read(\"/tmp/err.txt\", _ctrl.signal));"));
     assert!(block_js.contains("const _throw_0 = (await _file.read(\"/tmp/err.txt\", _ctrl.signal));\n    if (_ctrl.signal.aborted) return;\n    throw new Error(_throw_0);"));
 }
+
+#[test]
+fn generates_list_remove_at_and_else_if_chain() {
+    let src = r#"
+vars(
+  list<num>: scores
+  num: removed, opt
+)
+
+main(
+  attribute:scores = [10, 20, 30]
+  list:removeAt(scores, 0)
+  attribute:removed = list:removeAt(scores, 1)
+  if opt == 1 then
+    console:printLine('um')
+  else if opt == 2 then
+    console:printLine('dois')
+  else
+    console:printLine('outro')
+  end
+)
+
+load:main()
+"#;
+    let js = compile(src);
+
+    // Runtime contém removeAt com validação e RangeError
+    assert!(js.contains("removeAt(arr, idx) {"));
+    assert!(js.contains("return arr.splice(idx, 1)[0];"));
+
+    // Chamadas síncronas (sem await) como statement e expressão
+    assert!(js.contains("_list.removeAt(state.scores, 0);"));
+    assert!(js.contains("state.removed = _list.removeAt(state.scores, 1);"));
+    assert!(!js.contains("await _list.removeAt"));
+
+    // Cadeia else if gera else { if (...) { ... } else { ... } }
+    assert!(js.contains("if ((state.opt === 1)) {"));
+    assert!(js.contains("} else {\n      if ((state.opt === 2)) {"));
+}

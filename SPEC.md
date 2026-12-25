@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.0.0`)
+# Trix Language Specification (`v1.0.1`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -85,7 +85,7 @@ Para reutilizar lógica com retorno tipado e recursão real sem interferir no ci
 - **Pureza estrita:** dentro de uma `fn`:
   - **Permitido:** ler seus próprios parâmetros e `vars(...)` locais, mutar apenas suas próprias `vars(...)` locais com `attribute:`, usar `if`/`else`, `while`, `for`, `break`, `continue`, `return`, e chamar outras `fn` (incluindo **recursão direta e indireta**).
   - **Proibido (erro semântico):** ler ou escrever variáveis globais (`vars(...)` de topo), chamar `console:*` (ou qualquer módulo assíncrono), usar `load:`/`kill:` e declarar `let`.
-- **Escopo e nomes:** parâmetros são somente-leitura, `vars(...)` locais não têm hoisting e não podem colidir entre si, com `vars(...)` global nem com `for`. Nomes de `fn` não podem colidir com nomes de blocos ou variáveis globais.
+- **Escopo e nomes:** parâmetros são somente-leitura e `vars(...)` locais não têm hoisting. Como funções puras **não** enxergam `state.*` (e compilam tudo para `_local_*`), a partir da `v1.0.1` parâmetros, `vars(...)` locais, variáveis de `for` e de `catch` dentro de `fn` **não colidem com `vars(...)` globais** — apenas colisões entre variáveis do próprio escopo local da `fn` são rejeitadas. Nomes de `fn` continuam sem poder colidir com nomes de blocos ou variáveis globais.
 - **Retorno garantido (definite return):** todo caminho de execução de uma `fn` deve terminar com `return <expr>` (ex.: um `if` sem `else` que só retorna no ramo `then` não satisfaz o retorno).
 - **Uso em expressões:** `nome(arg1, arg2)` pode ser usado em qualquer expressão tipada, incluindo `attribute:`, condições, `console:print*` e fórmulas reativas `let` (ex.: `let (add(v1, v2) = sum)`).
 - **Compilação JS:** compila para função síncrona `function _fn_nome(_local_p1, ...) { ... }`, sem `_active` nem `async`/`await`.
@@ -210,10 +210,11 @@ vars(
   | `list:len(xs)` | `num` | Puro | Retorna a quantidade de elementos |
   | `list:push(xs, valor)` | — | Mutador | Adiciona `valor: T` ao final de `xs` |
   | `list:pop(xs)` | `T` | Mutador | Remove e retorna o último elemento (`RangeError` se vazia) |
+  | `list:removeAt(xs, idx)` | `T` | Mutador | Remove e retorna o elemento em `idx: num` (`RangeError` se inválido; aceito como instrução ou expressão) |
   | `list:clear(xs)` | — | Mutador | Esvazia `xs` in-place |
   | `list:slice(xs, inicio, fim)` | `list<T>` | Puro | Retorna nova lista com cópia de `[inicio, fim)` |
   | `list:concat(a, b)` | `list<T>` | Puro | Retorna nova lista unindo `a` e `b` (mesmo `T`) |
-- **Erros em runtime:** acesso/escrita fora dos limites (`i < 0 || i >= xs.length || !Number.isInteger(i)`) ou `list:pop` em lista vazia lança `RangeError` explícito via helpers `_list.get`, `_list.set` e `_list.pop` (em vez de propagar `undefined` silenciosamente).
+- **Erros em runtime:** acesso/escrita/remoção fora dos limites (`i < 0 || i >= xs.length || !Number.isInteger(i)`) ou `list:pop` em lista vazia lança `RangeError` explícito via helpers `_list.get`, `_list.set`, `_list.removeAt` e `_list.pop` (em vez de propagar `undefined` silenciosamente).
 - **Iteração no `for`:**
   ```trix
   for (s in scores) (
@@ -224,7 +225,7 @@ vars(
 - **Uso com `fn` e `let`:**
   - `fn` pode receber `list<T>` (parâmetro somente-leitura) e retornar `list<T>` ou escalar.
   - Operações puras (`list:len`, `xs[i]`, `list:slice`, `list:concat`) são permitidas dentro de `fn` e de fórmulas `let`.
-  - Operações mutadoras (`list:push`, `list:pop`, `list:clear` e `attribute:xs[i] = ...`) aceitam qualquer variável mutável **ou caminho mutável de `struct`/lista** (ex.: `list:push(user.profile.tags, 'x')`). Continuam proibidas em parâmetros, variáveis de `for`, alvos de `let` e variáveis globais dentro de `fn`.
+  - Operações mutadoras (`list:push`, `list:pop`, `list:removeAt`, `list:clear` e `attribute:xs[i] = ...`) aceitam qualquer variável mutável **ou caminho mutável de `struct`/lista** (ex.: `list:push(user.profile.tags, 'x')`). Continuam proibidas em parâmetros, variáveis de `for`, alvos de `let` e variáveis globais dentro de `fn`.
   - Fórmulas `let` rastreiam as listas referenciadas (ex.: `let (list:len(scores) = total)`, `let (sumList(scores) = total)`) no grafo de dependências para detecção de ciclos.
 
 ### 2.2 Registros Tipados (`struct`) (`v0.5`)
@@ -309,7 +310,18 @@ end
 if v1 == 0 or v2 < 0 then
   kill:main()
 end
+
+<> Encadeamento else if (v1.0.1) — único `end` compartilhado
+if option == 1 then
+  load:listTasks()
+else if option == 2 then
+  load:addTask()
+else
+  console:printLine('Opção inválida.')
+end
 ```
+
+A partir da `v1.0.1`, `else if <condicao> then` é desaçucarado para um `Stmt::If` aninhado no `else_body` da AST, compartilhando um único `end` de fechamento. A forma multilinha `else` seguido de quebra de linha + `if` continua retrocompatível exigindo seu próprio `end`.
 
 ### 4.3 Operadores e Precedência (`v0.2`)
 

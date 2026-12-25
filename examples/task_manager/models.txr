@@ -1,4 +1,4 @@
-<> Modelos e funções puras do Gerenciador de Tarefas (Trix v1.0.0)
+<> Modelos e funções puras do Gerenciador de Tarefas (Trix v1.0.1)
 struct Task(
   num: id
   text: title
@@ -42,7 +42,7 @@ fn nextTaskId(list<Task>: items) -> num (
   return maxId + 1
 )
 
-fn findIndexById(list<Task>: items, num: searchId) -> num (
+fn findIndexById(list<Task>: items, num: targetId) -> num (
   vars(
     num: n
     Task: current
@@ -50,7 +50,7 @@ fn findIndexById(list<Task>: items, num: searchId) -> num (
   attribute:n = list:len(items)
   for (i in 0..n) (
     attribute:current = items[i]
-    if current.id == searchId then return i
+    if current.id == targetId then return i
   )
   return -1
 )

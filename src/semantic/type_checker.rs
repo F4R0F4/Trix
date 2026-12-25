@@ -26,17 +26,7 @@ pub fn check_program(
             TopLevelItem::FnDef(f) => {
                 let mut locals: HashMap<String, LocalVarInfo> = HashMap::new();
                 for param in &f.params {
-                    let collides_global = symbols.vars.contains_key(&param.name);
                     let collides_local = locals.contains_key(&param.name);
-                    if collides_global {
-                        errors.push(SemanticError {
-                            message: format!(
-                                "Parâmetro '{}' da função '{}' não pode ter o mesmo nome de uma variável global",
-                                param.name, f.name
-                            ),
-                            span: param.span,
-                        });
-                    }
                     if collides_local {
                         errors.push(SemanticError {
                             message: format!(
@@ -46,7 +36,7 @@ pub fn check_program(
                             span: param.span,
                         });
                     }
-                    if !collides_global && !collides_local {
+                    if !collides_local {
                         locals.insert(
                             param.name.clone(),
                             LocalVarInfo {
@@ -183,7 +173,7 @@ fn check_stmt(
                 let type_valid =
                     validate_struct_type_exists(&decl.var_type, decl.span, symbols, errors);
                 for name in &decl.names {
-                    let collides_global = symbols.vars.contains_key(name);
+                    let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(name);
                     let prev_local = locals.get(name).map(|v| v.kind);
                     if collides_global {
                         errors.push(SemanticError {
@@ -825,7 +815,7 @@ fn check_stmt(
                 }
             };
 
-            let collides_global = symbols.vars.contains_key(var);
+            let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(var);
             let prev_local = locals.get(var).map(|v| v.kind);
             if collides_global {
                 errors.push(SemanticError {
@@ -978,7 +968,7 @@ fn check_stmt(
                 );
             }
 
-            let collides_global = symbols.vars.contains_key(err_var);
+            let collides_global = fn_ctx.is_none() && symbols.vars.contains_key(err_var);
             let prev_local = locals.get(err_var).map(|v| v.kind);
             if collides_global {
                 errors.push(SemanticError {
@@ -3311,6 +3301,46 @@ fn check_list_call(
                 json_parse_types,
                 errors,
             )
+        }
+        "removeAt" => {
+            if args.len() != 2 {
+                errors.push(SemanticError {
+                    message: format!(
+                        "'list:removeAt' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                    span,
+                });
+                return None;
+            }
+            let elem_ty = check_mutable_list_arg(
+                &args[0],
+                action,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "list",
+                action,
+                "índice",
+                &VarType::Num,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            elem_ty
         }
         _ => {
             errors.push(SemanticError {

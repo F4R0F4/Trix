@@ -1787,3 +1787,209 @@ fn rejects_invalid_v09_time_and_http() {
     )
     .is_err());
 }
+
+#[test]
+fn accepts_valid_list_remove_at_in_stmt_expr_struct_path_and_fn() {
+    let src = r#"
+struct Profile(
+  list<text>: tags
+)
+
+struct User(
+  Profile: profile
+)
+
+fn removeFirst(list<num>: xs) -> num (
+  vars(
+    list<num>: copy
+    num: removed
+  )
+  attribute:copy = list:concat(xs, [])
+  attribute:removed = list:removeAt(copy, 0)
+  return removed
+)
+
+vars(
+  list<num>: scores
+  num: dropped, res
+  text: droppedTag
+  User: user
+)
+
+main(
+  attribute:scores = [10, 20, 30]
+  list:removeAt(scores, 0)
+  attribute:dropped = list:removeAt(scores, 1)
+  attribute:user = User(profile = Profile(tags = ['a', 'b']))
+  attribute:droppedTag = list:removeAt(user.profile.tags, 0)
+  list:removeAt(user.profile.tags, 0)
+  attribute:res = removeFirst([1, 2, 3])
+  console:printLine('dropped=' dropped ', tag=' droppedTag ', res=' res)
+)
+"#;
+    analyze_src(src).expect("list:removeAt válido deve passar na análise semântica");
+}
+
+#[test]
+fn rejects_invalid_list_remove_at() {
+    // Bloqueado em parâmetro de fn
+    let fn_param = r#"
+fn bad(list<num>: xs) -> num (
+  return list:removeAt(xs, 0)
+)
+"#;
+    assert!(analyze_src(fn_param).is_err());
+
+    // Bloqueado em parâmetro de bloco
+    let block_param = r#"
+worker(list<num>: xs)(
+  list:removeAt(xs, 0)
+)
+"#;
+    assert!(analyze_src(block_param).is_err());
+
+    // Bloqueado em global dentro de fn
+    let global_in_fn = r#"
+vars(
+  list<num>: xs
+)
+fn bad() -> num (
+  return list:removeAt(xs, 0)
+)
+"#;
+    assert!(analyze_src(global_in_fn).is_err());
+
+    // Bloqueado em caminho de struct de parâmetro de fn
+    let param_struct_path = r#"
+struct User(
+  list<text>: tags
+)
+fn bad(User: u) -> text (
+  return list:removeAt(u.tags, 0)
+)
+"#;
+    assert!(analyze_src(param_struct_path).is_err());
+
+    // Bloqueado dentro de fórmula let
+    let in_let = r#"
+vars(
+  list<num>: xs
+  num: x
+)
+main(
+  let (list:removeAt(xs, 0) = x)
+)
+"#;
+    assert!(analyze_src(in_let).is_err());
+
+    // Bloqueado em alvo de let
+    let on_let_target = r#"
+vars(
+  list<num>: a, b
+)
+main(
+  let (list:concat(a, []) = b)
+  list:removeAt(b, 0)
+)
+"#;
+    assert!(analyze_src(on_let_target).is_err());
+
+    // Índice não-num
+    let bad_idx_text = r#"
+vars(
+  list<num>: xs
+)
+main(
+  list:removeAt(xs, '0')
+)
+"#;
+    assert!(analyze_src(bad_idx_text).is_err());
+
+    let bad_idx_bool = r#"
+vars(
+  list<num>: xs
+)
+main(
+  list:removeAt(xs, true)
+)
+"#;
+    assert!(analyze_src(bad_idx_bool).is_err());
+
+    // Aridade errada
+    assert!(analyze_src("vars(\n  list<num>: xs\n)\nmain(\n  list:removeAt(xs)\n)").is_err());
+    assert!(analyze_src("vars(\n  list<num>: xs\n)\nmain(\n  list:removeAt(xs, 0, 1)\n)").is_err());
+}
+
+#[test]
+fn pure_fn_scope_isolates_from_global_vars_but_keeps_local_shadowing_errors() {
+    // Em fn pura, parâmetro, vars local, for e catch podem ter o mesmo nome de variáveis globais
+    let valid_isolated = r#"
+vars(
+  num: targetId, acc, i
+  text: err
+  list<num>: items
+)
+
+fn findAndCompute(list<num>: items, num: targetId) -> num (
+  vars(
+    num: acc
+  )
+  for (i in 0..list:len(items)) (
+    if items[i] == targetId then
+      attribute:acc = acc + i
+    end
+  )
+  try (
+    if acc < 0 then throw 'neg'
+  ) catch (err) (
+    return text:len(err)
+  )
+  return acc
+)
+
+main(
+  attribute:items = [10, 20, 30]
+  attribute:targetId = 20
+  attribute:acc = findAndCompute(items, targetId)
+  console:printLine(acc ' ' i ' ' err)
+)
+"#;
+    analyze_src(valid_isolated)
+        .expect("fn pura deve isolar parâmetro, vars local, for e catch de vars globais");
+
+    // Colisão interna na própria fn continua sendo rejeitada
+    let local_vs_param = r#"
+fn bad(num: x) -> num (
+  vars(
+    num: x
+  )
+  return x
+)
+"#;
+    assert!(analyze_src(local_vs_param).is_err());
+
+    let for_vs_param = r#"
+fn bad(num: i) -> num (
+  for (i in 0..3) (
+    return i
+  )
+  return 0
+)
+"#;
+    assert!(analyze_src(for_vs_param).is_err());
+
+    let catch_vs_local = r#"
+fn bad() -> num (
+  vars(
+    text: err
+  )
+  try (
+    throw 'x'
+  ) catch (err) (
+    return text:len(err)
+  )
+  return 0
+)
+"#;
+    assert!(analyze_src(catch_vs_local).is_err());
+}

@@ -142,8 +142,8 @@ fn cli_version_and_help_flags() {
         assert!(out.status.success(), "{flag} deve retornar exit 0");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains("1.0.0"),
-            "{flag} deve conter 1.0.0, obteve: {stdout}"
+            stdout.contains("1.0.1"),
+            "{flag} deve conter 1.0.1, obteve: {stdout}"
         );
     }
 
@@ -321,4 +321,36 @@ fn cli_fmt_check_and_in_place() {
 
     let content = fs::read_to_string(temp_txr.path()).unwrap();
     assert_eq!(content, "main(\n  console:printLine('desformatado')\n)\n");
+}
+
+#[test]
+fn formats_else_if_chain_idempotently() {
+    let messy = "\
+main(
+if option == 1 then
+console:printLine('um')
+else if option == 2 then
+console:printLine('dois')
+else if option == 3 then <> terceiro
+console:printLine('tres')
+else
+console:printLine('outro')
+end
+)
+";
+    let expected = "\
+main(
+  if option == 1 then
+    console:printLine('um')
+  else if option == 2 then
+    console:printLine('dois')
+  else if option == 3 then <> terceiro
+    console:printLine('tres')
+  else
+    console:printLine('outro')
+  end
+)
+";
+    let got = assert_idempotent(messy);
+    assert_eq!(got, expected);
 }

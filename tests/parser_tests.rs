@@ -809,3 +809,74 @@ main(
             if err_var == "err" && try_body.len() == 1 && catch_body.len() == 1
     ));
 }
+
+#[test]
+fn parses_else_if_chain() {
+    let src = r#"
+main(
+  if option == 1 then
+    console:printLine('um')
+  else if option == 2 then
+    console:printLine('dois')
+  else if option == 3 then
+    console:printLine('tres')
+  else
+    console:printLine('outro')
+  end
+
+  if flag == true then
+    console:printLine('a')
+  else
+    if other == true then
+      console:printLine('b')
+    end
+  end
+)
+"#;
+    let prog = parse(src).expect("else if chain e else multilinha devem fazer parse sem erros");
+    let TopLevelItem::Block(main) = &prog.items[0] else {
+        panic!("Esperado Block main");
+    };
+    assert_eq!(main.body.len(), 2);
+
+    // Cadeia else if com único end desaçucarada em else_body aninhado
+    let Stmt::If {
+        else_body: Some(else1),
+        ..
+    } = &main.body[0]
+    else {
+        panic!("Esperado If externo com else_body");
+    };
+    assert_eq!(else1.len(), 1);
+    let Stmt::If {
+        else_body: Some(else2),
+        ..
+    } = &else1[0]
+    else {
+        panic!("Esperado primeiro else if desaçucarado em Stmt::If");
+    };
+    assert_eq!(else2.len(), 1);
+    let Stmt::If {
+        else_body: Some(final_else),
+        ..
+    } = &else2[0]
+    else {
+        panic!("Esperado segundo else if desaçucarado em Stmt::If");
+    };
+    assert_eq!(final_else.len(), 1);
+    assert!(matches!(&final_else[0], Stmt::Call { .. }));
+
+    // Retrocompatibilidade: else\n  if ... end\nend
+    let Stmt::If {
+        else_body: Some(compat_else),
+        ..
+    } = &main.body[1]
+    else {
+        panic!("Esperado If retrocompatível");
+    };
+    assert_eq!(compat_else.len(), 1);
+    assert!(matches!(
+        &compat_else[0],
+        Stmt::If { else_body: None, .. }
+    ));
+}
