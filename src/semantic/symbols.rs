@@ -42,6 +42,7 @@ pub struct FnSig {
 pub struct StructInfo {
     pub fields: Vec<(String, VarType)>,
     pub field_map: HashMap<String, VarType>,
+    pub field_spans: HashMap<String, Span>,
     pub span: Span,
 }
 
@@ -56,7 +57,9 @@ enum VisitState {
 pub struct SymbolTable {
     pub vars: HashMap<String, VarInfo>,
     pub blocks: HashMap<String, Vec<VarType>>,
+    pub block_spans: HashMap<String, Span>,
     pub functions: HashMap<String, FnSig>,
+    pub fn_spans: HashMap<String, Span>,
     pub structs: HashMap<String, StructInfo>,
 }
 
@@ -101,6 +104,7 @@ impl SymbolTable {
                     } else {
                         let mut fields = Vec::new();
                         let mut field_map = HashMap::new();
+                        let mut field_spans = HashMap::new();
                         for decl in &s.fields {
                             for field_name in &decl.names {
                                 if field_map.contains_key(field_name) {
@@ -115,6 +119,7 @@ impl SymbolTable {
                                 } else {
                                     fields.push((field_name.clone(), decl.var_type.clone()));
                                     field_map.insert(field_name.clone(), decl.var_type.clone());
+                                    field_spans.insert(field_name.clone(), decl.span);
                                 }
                             }
                         }
@@ -123,6 +128,7 @@ impl SymbolTable {
                             StructInfo {
                                 fields,
                                 field_map,
+                                field_spans,
                                 span: s.span,
                             },
                         );
@@ -208,6 +214,7 @@ impl SymbolTable {
                         let param_types =
                             block.params.iter().map(|p| p.var_type.clone()).collect();
                         table.blocks.insert(block.name.clone(), param_types);
+                        table.block_spans.insert(block.name.clone(), block.span);
                     }
                 }
                 TopLevelItem::FnDef(f) => {
@@ -247,6 +254,7 @@ impl SymbolTable {
                                 return_type: f.return_type.clone(),
                             },
                         );
+                        table.fn_spans.insert(f.name.clone(), f.span);
                     }
                 }
                 TopLevelItem::Stmt(_) | TopLevelItem::Import { .. } => {}

@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.3.0`)
+# Trix Language Specification (`v1.4.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -746,19 +746,21 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.3.0`)
+## 8. Convenções para o Compilador (`v1.4.0`)
 
+- **Arquitetura Cargo Workspace (`v1.4.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP; prepara terreno para `crates/trix-desktop` na `v1.5.0`).
 - **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
-- **Ordem de fases:** `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
-- **Fora de escopo na v1.3.0 (planejado para `v1.4+`):** LSP completo (`tower-lsp`) e interop direta com pacotes npm externos.
+- **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
+- **Fora de escopo na v1.4.0 (planejado para `v1.5+`):** desktop nativo (`crates/trix-desktop`) e interop direta com pacotes npm externos.
 
-## 9. CLI Oficial, Formatador, Dev Server e Diagnósticos (`v1.3.0`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP e Diagnósticos (`v1.4.0`)
 
 ### 9.1 Comandos da CLI
 - `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`).
 - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
 - `trix dev <arquivo.txr> [--port 3000]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto, monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
+- `trix lsp`: delega execução com `stdio` herdado para o binário `trix-lsp` (Language Server Protocol).
 - `trix check [--json] [--target=node|--target=web] <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`), ou JSON determinístico em `stdout`:
   `{ "ok": bool, "file": "...", "diagnostics": [{ "code": "E0xx", "file": "...", "line": 1, "column": 1, "message": "...", "hint": "..." | null }] }`, retornando `exit 0` quando `ok: true` e `exit 1` quando `ok: false`.
 - `trix fmt <arquivo.txr>`: formata o arquivo in-place.
@@ -803,3 +805,15 @@ Erro semantico [E031] em app.txr:4:15: operador '+' aceita apenas 'num', mas rec
 - Uso de globais ou I/O em `fn` pura ou fórmula `let`, e `vars(...)`/`let` dentro de `if`/`while`/`for`/`try`/`catch`.
 - Uso de aspas duplas `"..."`, chaves `{}` ou ponto e vírgula `;` (sugerir `'...'`, `(...)` e, no caso de `{}` tentando criar mapa, `map(...)`).
 - Chave inválida em `map<K, V>` (`list`/`struct`/`map` em `K` → sugerir tipo primitivo `text`, `num`, `char` ou `bool`) e uso de `json:stringify`/`json:parse` com `map<K, V>` onde `K != text`.
+
+### 9.4 Language Server Protocol (`trix-lsp`) (`v1.4.0`)
+Implementado na crate isolada `crates/trix-lsp` (dependendo da lib local `trix`, `lsp-server`, `lsp-types`, `serde` e `serde_json` — **síncrono, sem `tokio`**), mantendo o compilador `trix` com zero dependências externas:
+
+- **Overlays em memória:** `trix::loader::load_program_with_overlays(entry_path, &overlays)` substitui o conteúdo de arquivos abertos no editor sem precisar gravar em disco, preservando `import` transitivo e `SourceMap`.
+- **Posições UTF-8 ↔ UTF-16:** conversão rigorosa de offsets em bytes UTF-8 para `(line, character)` em unidades UTF-16 (e vice-versa), garantindo precisão em comentários e strings com acentos.
+- **Recursos LSP suportados (JSON-RPC sobre `stdio`):**
+  - `textDocument/publishDiagnostics`: disparado em `didOpen`, `didChange` e `didSave` usando o buffer em memória, exibindo código `E0xx` + `hint:` e publicando diagnósticos por arquivo (incluindo módulos importados).
+  - `textDocument/hover`: exibe tipos de variáveis (`vars` globais/locais, parâmetros, `for`/`catch`), campos de `struct`, assinaturas de `fn` e blocos.
+  - `textDocument/definition`: navega até declarações de `struct`, `fn`, blocos e `vars`, inclusive entre múltiplos arquivos importados.
+  - `textDocument/completion`: autocomplete contextual para os 10 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`), campos de `struct` após `.` e símbolos no escopo.
+  - `textDocument/formatting`: delega diretamente para `trix::formatter::format_source`.

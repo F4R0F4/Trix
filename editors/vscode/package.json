@@ -1,8 +1,8 @@
 {
   "name": "trix-lang",
   "displayName": "Trix Language",
-  "description": "Syntax highlighting, snippets, stdlib completion, formatting, and multi-file diagnostics for the Trix programming language (.txr).",
-  "version": "1.3.0",
+  "description": "Language Server (LSP) with hover, go-to-definition, completion, formatting, syntax highlighting, snippets, and live multi-file diagnostics for the Trix programming language (.txr).",
+  "version": "1.4.0",
   "publisher": "trix-lang",
   "icon": "icon.png",
   "engines": {
@@ -14,9 +14,10 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Syntax highlighting, ícone, snippets, autocomplete e execução do binário configurado pelo usuário funcionam em workspaces não confiáveis; sobrescrever trix.executablePath pelo workspace exige confiança.",
+      "description": "Syntax highlighting, ícone, snippets, autocomplete e execução do binário configurado pelo usuário funcionam em workspaces não confiáveis; sobrescrever trix.executablePath ou trix.lspPath pelo workspace exige confiança.",
       "restrictedConfigurations": [
-        "trix.executablePath"
+        "trix.executablePath",
+        "trix.lspPath"
       ]
     }
   },
@@ -62,6 +63,11 @@
           "type": "string",
           "default": "trix",
           "description": "Caminho para o executável do compilador Trix (ex.: 'trix' no PATH ou '/caminho/para/target/release/trix')."
+        },
+        "trix.lspPath": {
+          "type": "string",
+          "default": "",
+          "description": "Caminho opcional para o servidor LSP 'trix-lsp'. Quando vazio, tenta '<trix> lsp' ou 'trix-lsp' no PATH com fallback automático para 'trix check --json'."
         }
       }
     }

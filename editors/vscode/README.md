@@ -4,12 +4,11 @@ Extensão leve e **zero dependências externas** para arquivos `.txr` no VS Code
 
 ## Recursos
 
-- **Syntax highlighting** para comentários `<>`, strings `'...'` (com escapes `\n`, `\t`, `\'`, `\\`), todas as 31 palavras reservadas da Trix v1.0.0, chamadas `modulo:acao`, tipos, números e operadores (`->`, `..`, `==`, `!=`, `<=`, `>=`, `|`).
+- **Language Server (LSP) integrado (`trix-lsp`):** cliente JSON-RPC 2.0 zero-dep sobre `stdio` com diagnósticos em memória (ao digitar, inclusive multi-arquivo), `hover` (tipos e assinaturas), `go-to-definition` entre arquivos `.txr`, autocomplete contextual (`:` para stdlib e `.` para campos de `struct`) e formatação.
+- **Fallback automático:** caso `trix-lsp` não esteja instalado ou falhe ao inicializar, a extensão faz fallback seguro para `trix check --json`, `trix fmt --stdin` e autocomplete local embutido.
+- **Syntax highlighting** para comentários `<>`, strings `'...'` (com escapes `\n`, `\t`, `\'`, `\\`), todas as 32 palavras reservadas da Trix v1.4.0, chamadas `modulo:acao`, tipos, números e operadores (`->`, `..`, `==`, `!=`, `<=`, `>=`, `|`).
 - **Configuração de linguagem:** comentário de linha `<>`, pareamento e fechamento automático de `()`, `[]` e `''`.
-- **Snippets:** `main`, `fn`, `struct`, `vars`, `for`, `for-in`, `while`, `if` e `try`.
-- **Auto-complete da Stdlib (`:`):** sugestões com assinaturas e documentação para `console:`, `list:`, `math:`, `text:`, `json:`, `file:`, `time:`, `http:`, além de `attribute:`, `load:` e `kill:`.
-- **Auto-formatação:** integra `trix fmt --stdin` (em caso de erro sintático ou falha do compilador, o buffer aberto nunca é apagado).
-- **Diagnósticos em vermelho:** executa `trix check <arquivo>` ao abrir e salvar arquivos `.txr`, exibindo erros multi-arquivo inclusive em arquivos importados.
+- **Snippets:** `main`, `fn`, `struct`, `vars`, `map`, `map-lit`, `for`, `for-in`, `while`, `if` e `try`.
 
 ## Instalação local (symlink)
 
@@ -21,21 +20,23 @@ ln -s /caminho/absoluto/para/trix/editors/vscode ~/.vscode/extensions/trix-lang
 
 Recarregue a janela do VS Code (`Developer: Reload Window`).
 
-## Configuração do executável (`trix.executablePath`)
+## Configuração do executável (`trix.executablePath` e `trix.lspPath`)
 
-Por padrão, a extensão executa `trix` a partir do `PATH`. Para apontar para um binário local compilado com Cargo, adicione ao `settings.json` do VS Code:
+Por padrão, a extensão inicia o servidor LSP via `<trix.executablePath> lsp` (ou `trix-lsp` no `PATH`) e faz fallback automático para `trix check --json` / `trix fmt --stdin` caso não esteja disponível. Para apontar explicitamente para binários locais:
 
 ```json
 {
-  "trix.executablePath": "/caminho/absoluto/para/trix/target/release/trix"
+  "trix.executablePath": "/caminho/absoluto/para/trix/target/release/trix",
+  "trix.lspPath": "/caminho/absoluto/para/trix/target/release/trix-lsp"
 }
 ```
 
-Ou, se `trix` já estiver instalado no `PATH` (por exemplo via `cargo install --path .`):
+Ou, se `trix` e `trix-lsp` já estiverem no `PATH` (via `cargo install --path .` e `cargo install --path crates/trix-lsp`):
 
 ```json
 {
-  "trix.executablePath": "trix"
+  "trix.executablePath": "trix",
+  "trix.lspPath": ""
 }
 ```
 
@@ -46,4 +47,4 @@ cd editors/vscode
 npx @vscode/vsce package
 ```
 
-O arquivo `trix-lang-1.0.0.vsix` gerado pode ser instalado via `code --install-extension trix-lang-1.0.0.vsix`.
+O arquivo `trix-lang-1.4.0.vsix` gerado pode ser instalado via `code --install-extension trix-lang-1.4.0.vsix`.

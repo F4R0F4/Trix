@@ -1,15 +1,15 @@
-# Contexto do Projeto — Trix (`.txr`) v1.3.0
+# Contexto do Projeto — Trix (`.txr`) v1.4.0
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
-> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.3.0` (regras, precedência, stdlib, CLI, `--target=web`, `trix dev` e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
+> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.4.0` (regras, precedência, stdlib, CLI, `trix lsp`, `--target=web`, `trix dev` e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
 
 ---
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.3.0`
-- **Compilador:** Rust (`edition = "2021"`, **zero dependências externas** no `Cargo.toml`)
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.4.0`
+- **Compilador & Workspace:** Cargo workspace (`members = [".", "crates/trix-lsp"]`, Rust `edition = "2021"`). O compilador `trix` na raiz mantém **zero dependências externas**; o servidor LSP oficial reside isolado em `crates/trix-lsp` (`lsp-server` + `lsp-types`).
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
   - Sintaxe legível e próxima da fala humana (blocos `nome( ... )`, sem `{}` nem `;`).
@@ -21,7 +21,7 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Biblioteca padrão (Stdlib) tipada: `math:`, `text:`, `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `convert:` (`toText`/`toNum`/`toBool`, puro e síncrono), além dos impuros `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo, diagnósticos estruturados (`E001`–`E039` + `hint:` cirúrgicos) e emissão em bundle único `.mjs` com **tree-shaking do runtime** e alvos `Target::Node` / `Target::Web` (`--target=web`).
   - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
-  - CLI oficial completa (`build`, `run`, `dev`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--target=node|--target=web`, `--port`, `--version`, `--help`), servidor dev com live reload via SSE (`src/dev_server.rs`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.3.0` (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
+  - CLI oficial completa (`build`, `run`, `dev`, `lsp`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--target=node|--target=web`, `--port`, `--version`, `--help`), servidor LSP `trix-lsp` (`crates/trix-lsp/`), servidor dev com live reload via SSE (`src/dev_server.rs`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.4.0` com cliente LSP zero-dep (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -30,20 +30,29 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test`:** **159/159 testes passando**, **0 erros**, **0 warnings**:
-  - `src/dev_server.rs` (`dev_server::tests`): **6/6 ok**
-  - `src/diagnostics.rs` (`diagnostics::tests`): **5/5 ok**
-  - `src/formatter.rs` (`formatter::tests`): **11/11 ok**
-  - `src/lexer.rs` (`lexer::tests`): **15/15 ok**
-  - `tests/parser_tests.rs`: **22/22 ok**
-  - `tests/loader_tests.rs`: **6/6 ok**
-  - `tests/semantic_tests.rs`: **48/48 ok**
-  - `tests/codegen_tests.rs`: **15/15 ok**
-  - `tests/formatter_tests.rs`: **9/9 ok**
-  - `tests/diagnostics_v11_tests.rs`: **5/5 ok**
-  - `tests/convert_tests.rs`: **3/3 ok**
-  - `tests/map_and_nested_tests.rs`: **7/7 ok**
-  - `tests/v13_target_dev_tests.rs`: **7/7 ok**
+- **`cargo test --workspace`:** **176/176 testes passando**, **0 erros**, **0 warnings**:
+  - Crate `trix` (**159/159 ok**):
+    - `src/dev_server.rs` (`dev_server::tests`): **6/6 ok**
+    - `src/diagnostics.rs` (`diagnostics::tests`): **5/5 ok**
+    - `src/formatter.rs` (`formatter::tests`): **11/11 ok**
+    - `src/lexer.rs` (`lexer::tests`): **15/15 ok**
+    - `tests/parser_tests.rs`: **22/22 ok**
+    - `tests/loader_tests.rs`: **6/6 ok**
+    - `tests/semantic_tests.rs`: **48/48 ok**
+    - `tests/codegen_tests.rs`: **15/15 ok**
+    - `tests/formatter_tests.rs`: **9/9 ok**
+    - `tests/diagnostics_v11_tests.rs`: **5/5 ok**
+    - `tests/convert_tests.rs`: **3/3 ok**
+    - `tests/map_and_nested_tests.rs`: **7/7 ok**
+    - `tests/v13_target_dev_tests.rs`: **7/7 ok**
+  - Crate `trix-lsp` (**17/17 ok**):
+    - `crates/trix-lsp/src/position.rs` (`position::tests`): **5/5 ok**
+    - `crates/trix-lsp/src/analysis.rs` (`analysis::tests`): **4/4 ok**
+    - `crates/trix-lsp/tests/lsp_integration_tests.rs`: **8/8 ok** (JSON-RPC 2.0 real via `stdio`)
+- **Recursos `v1.4.0` implementados e validados:**
+  - **Cargo Workspace (`Cargo.toml`, `crates/trix-lsp/`):** `trix` na raiz preservado 100% zero-dep; `load_program_with_overlays` em `src/loader.rs`, spans de declaração em `src/semantic/symbols.rs` e subcomando `trix lsp` em `src/main.rs`.
+  - **Language Server `trix-lsp` (`crates/trix-lsp/`):** diagnósticos em memória multi-arquivo (`E0xx` + `hint:` + limpeza `[]`), `hover`, `definition` cross-file, `completion` (`:` e `.`), `formatting` via `trix::formatter` e conversão UTF-8 ↔ UTF-16 exata.
+  - **Extensão VS Code `1.4.0` (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep sobre `stdio`, setting `trix.lspPath` (em `restrictedConfigurations`) e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local.
 - **Recursos `v1.3.0` implementados e validados:**
   - **Tree-shaking do runtime JS (`src/codegen/javascript.rs`):** `RuntimeUsage::scan` emite apenas módulos (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e imports `node:*` efetivamente usados.
   - **Alvo `Target::Web` (`--target=web` em `src/lib.rs`, `src/semantic/*`, `src/codegen/javascript.rs`, `src/main.rs`):** rejeita estaticamente `file:*` e `console:read*` com diagnóstico **`E039`** + `hint:` (texto e `check --json`), gera bundle 100% livre de `node:*` e exporta `load`, `kill`, `state` e todas as funções puras `fn`.
@@ -117,13 +126,15 @@ trix/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml             # Pipeline CI GitHub Actions (Rust stable + Node 22, -D warnings, VS Code check, demos)
-├── Cargo.toml                 # Pacote `trix` v1.3.0, edition 2021, sem dependências externas
-├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.3.0) em Keep a Changelog
-├── README.md                  # Apresentação, instalação, CLI completa (`dev`, `--target=web`), extensão VS Code e exemplos
-├── SPEC.md                    # Especificação oficial da linguagem v1.3.0 (inclui tree-shaking, --target=web, E039 e trix dev)
+├── Cargo.toml                 # Cargo workspace (`trix` v1.4.0 zero-dep na raiz + membro `crates/trix-lsp`)
+├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.4.0) em Keep a Changelog
+├── README.md                  # Apresentação, instalação, CLI completa (`lsp`, `dev`, `--target=web`), extensão VS Code e exemplos
+├── SPEC.md                    # Especificação oficial da linguagem v1.4.0
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
+├── crates/
+│   └── trix-lsp/              # Servidor LSP oficial (`lsp-server` + `lsp-types`, diagnósticos em memória, hover, definition, completion, formatting, UTF-16)
 ├── editors/
-│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.3.0, zero deps npm: grammar, snippets, fmt, autocomplete, check --json)
+│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.4.0, zero deps npm: cliente LSP JSON-RPC 2.0 + fallback `check --json`, grammar, snippets)
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
 │   ├── v02_demo.txr           # Demo v0.2 (not, %, while, for, break/continue, parâmetros e vars local)
@@ -142,7 +153,7 @@ trix/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
 ├── src/
 │   ├── lib.rs                 # Expõe `Target` (`Node` | `Web`) e `pub mod codegen, dev_server, diagnostics, formatter, lexer, loader, parser, semantic`
-│   ├── main.rs                # CLI v1.3.0: `build` (+ alias, `--target`), `run`, `dev` (`--port`), `check` (`--json`, `--target`), `fmt`, `--version`, `--help`
+│   ├── main.rs                # CLI v1.4.0: `build` (+ alias, `--target`), `run`, `dev` (`--port`), `lsp`, `check` (`--json`, `--target`), `fmt`, `--version`, `--help`
 │   ├── dev_server.rs          # Servidor dev HTTP/1.1 + SSE live reload + watch de arquivos (zero deps, 6 testes unitários)
 │   ├── diagnostics.rs         # Conversão `Span` -> `line:col` + formatação com arquivo e trecho `^~~~` (3 testes)
 │   ├── formatter.rs           # Formatador determinístico e idempotente para `.txr` com validação sintática prévia (10 testes)
@@ -300,7 +311,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v1.1.0** | Diagnósticos estruturados (`E001`–`E038` + `hint:` cirúrgicos), `trix check --json`, módulo puro `convert:` (`toText`/`toNum`/`toBool`) e VS Code `1.1.0` | **Concluída** |
 | **v1.2.0** | Mapas tipados `map<K, V>`, módulo nativo `map:`, coleções recursivas (`list<list<T>>`, `list<map<K, V>>`), `json:` com `map<text, V>` e VS Code `1.2.0` | **Concluída** |
 | **v1.3.0** | Tree-shaking do runtime JS, `--target=web` (zero `node:*`, exports ESM, diagnóstico `E039`), servidor `trix dev` com SSE live reload e `examples/web_demo/` | **Concluída** |
-| **v1.4+** | LSP completo em Rust (`tower-lsp`), interop JS/npm tipada e source maps JS | **Próximos passos** |
+| **v1.4.0** | Cargo workspace (`trix` raiz zero-dep), servidor LSP `trix-lsp` (`lsp-server`/`lsp-types`, `trix lsp`) e cliente LSP zero-dep na extensão VS Code `1.4.0` | **Concluída** |
+| **v1.5+** | Interop JS/npm tipada e source maps JS | **Próximos passos** |
 
 ---
 

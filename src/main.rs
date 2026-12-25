@@ -16,6 +16,7 @@ Uso:
                                          Alias retrocompatível para 'trix build'
   trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
   trix dev <arquivo.txr> [--port <n>]    Inicia servidor dev com target=web e live reload (padrão: 3000)
+  trix lsp                               Inicia o servidor LSP (trix-lsp) via stdio
   trix check [--target=node|--target=web] <arquivo.txr>
                                          Valida sintaxe e semântica sem gerar .mjs
   trix check --json [--target=node|--target=web] <arquivo.txr>
@@ -335,6 +336,43 @@ fn cmd_dev(args: &[String]) {
     }
 }
 
+fn cmd_lsp(args: &[String]) {
+    let bin_name = if cfg!(windows) {
+        "trix-lsp.exe"
+    } else {
+        "trix-lsp"
+    };
+
+    let candidate = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(bin_name)));
+
+    let program = match candidate {
+        Some(path) if path.is_file() => path,
+        _ => Path::new("trix-lsp").to_path_buf(),
+    };
+
+    let status = Command::new(&program)
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status();
+
+    match status {
+        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Erro: binário 'trix-lsp' não encontrado ao lado de 'trix' nem no PATH.");
+            eprintln!("Instale com: cargo install --path crates/trix-lsp");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("Erro ao executar '{}': {e}", program.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 fn cmd_fmt(args: &[String]) {
     match args {
         [flag] if flag == "--stdin" => {
@@ -398,6 +436,7 @@ fn main() {
         eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]");
         eprintln!("     trix run <arquivo.txr> [saida.mjs]");
         eprintln!("     trix dev <arquivo.txr> [--port <porta>]");
+        eprintln!("     trix lsp");
         eprintln!("     trix check [--json] [--target=node|--target=web] <arquivo.txr>");
         eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
         eprintln!("     trix --help | --version");
@@ -438,6 +477,9 @@ fn main() {
         }
         "dev" => {
             cmd_dev(&args[2..]);
+        }
+        "lsp" => {
+            cmd_lsp(&args[2..]);
         }
         "fmt" => {
             cmd_fmt(&args[2..]);

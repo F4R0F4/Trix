@@ -4,6 +4,28 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.4.0] - 2026-12-25
+
+### Adicionado
+- **Cargo Workspace com `trix` raiz 100% zero-dep (`Cargo.toml`, `crates/trix-lsp/`):**
+  - Repositório organizado como Cargo workspace com `[workspace] members = [".", "crates/trix-lsp"]`, mantendo o compilador `trix` na raiz com **zero dependências externas**.
+  - `src/loader.rs` ganhou `load_program_with_overlays` (overlays em memória para arquivos abertos não salvos no editor) e `src/semantic/symbols.rs` passou a expor spans de declaração para símbolos (`vars`, `struct`, campos, `fn` e blocos).
+  - Novo subcomando `trix lsp` (`src/main.rs`) que localiza `trix-lsp` ao lado do executável `trix` ou no `PATH` e faz `stdio` passthrough.
+- **Language Server oficial `trix-lsp` (`crates/trix-lsp/`):**
+  - Servidor LSP em Rust sobre `lsp-server` + `lsp-types` (síncrono, leve e sem `tokio`) comunicando via JSON-RPC 2.0 sobre `stdio`.
+  - Diagnósticos em memória ao digitar (`didOpen`/`didChange`/`didSave`/`didClose`) com códigos `E0xx`, `hint:` e propagação/limpeza multi-arquivo (limpando diagnósticos obsoletos em arquivos importados com `diagnostics: []`).
+  - `textDocument/hover` para variáveis globais/locais/`for`/`catch`, funções puras `fn`, blocos, `struct`s e campos (inclusive em caminhos encadeados como `users[0].name`).
+  - `textDocument/definition` navegando entre múltiplos arquivos `.txr` importados.
+  - `textDocument/completion` contextual com triggers `:` (10 módulos da stdlib + `attribute:`/`load:`/`kill:`) e `.` (campos de `struct`, com cache resiliente da última AST válida).
+  - `textDocument/formatting` delegando diretamente para `trix::formatter` (sem nunca apagar o buffer em erro sintático).
+  - Conversão precisa UTF-8 ↔ UTF-16 para linhas com acentos em português (`ção`, `áéí`) e emojis/pares substitutos (`crates/trix-lsp/src/position.rs`).
+- **Extensão VS Code `1.4.0` com cliente LSP nativo (`editors/vscode/`):**
+  - Cliente LSP JSON-RPC 2.0 **autocontido e zero-dep** sobre `stdio` em `editors/vscode/extension.js` (framing `Content-Length` em `Buffer` UTF-8 seguro para multi-byte, lifecycle completo `initialize`/`initialized`/`didOpen`/`didChange`/`didSave`/`didClose`/`shutdown`/`exit` e providers de `hover`, `definition`, `completion` e `formatting`).
+  - Nova configuração `"trix.lspPath"` em `editors/vscode/package.json` (incluída em `capabilities.untrustedWorkspaces.restrictedConfigurations`), com resolução automática `<trix> lsp` → `trix-lsp` no `PATH` e **fallback automático e seguro** para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido caso o LSP não esteja disponível.
+- **Testes e documentação:**
+  - **17 novos testes em `crates/trix-lsp`** (9 unitários + 8 testes de integração reais JSON-RPC via `stdio` em `crates/trix-lsp/tests/lsp_integration_tests.rs`, cobrindo lifecycle, diagnósticos em memória/multi-arquivo, `hover`, `definition`, `completion`, `formatting` e colunas UTF-16 com acentos em português) — total do workspace: **176/176 testes** com `RUSTFLAGS="-D warnings"`.
+  - Documentação sincronizada para `v1.4.0` (`SPEC.md`, `docs/REFERENCE.md`, `README.md`, `AI_CONTEXT.md`, `editors/vscode/README.md`).
+
 ## [1.3.0] - 2026-12-25
 
 ### Adicionado

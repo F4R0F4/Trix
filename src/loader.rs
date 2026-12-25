@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::diagnostics::{self, Diagnostic};
 use crate::lexer::{Lexer, Span};
@@ -46,12 +46,17 @@ impl SourceMap {
         })
     }
 
+    pub fn locate_span(&self, span: Span) -> Option<(&SourceFile, Span)> {
+        let entry = self.find_entry(span)?;
+        let local_span = Span {
+            start: span.start.saturating_sub(entry.base_offset),
+            end: span.end.saturating_sub(entry.base_offset),
+        };
+        Some((entry, local_span))
+    }
+
     pub fn format_diagnostic(&self, kind: &str, span: Span, message: &str) -> String {
-        if let Some(entry) = self.find_entry(span) {
-            let local_span = Span {
-                start: span.start.saturating_sub(entry.base_offset),
-                end: span.end.saturating_sub(entry.base_offset),
-            };
+        if let Some((entry, local_span)) = self.locate_span(span) {
             diagnostics::format_diagnostic_in_file(
                 kind,
                 &entry.path,
@@ -71,9 +76,8 @@ impl SourceMap {
         message: &str,
         hint: Option<String>,
     ) -> Diagnostic {
-        if let Some(entry) = self.find_entry(span) {
-            let local_start = span.start.saturating_sub(entry.base_offset);
-            let (line, column) = diagnostics::span_to_line_col(&entry.source, local_start);
+        if let Some((entry, local_span)) = self.locate_span(span) {
+            let (line, column) = diagnostics::span_to_line_col(&entry.source, local_span.start);
             Diagnostic {
                 code: code.to_string(),
                 file: entry.path.clone(),
@@ -102,11 +106,7 @@ impl SourceMap {
         message: &str,
         hint: Option<&str>,
     ) -> String {
-        if let Some(entry) = self.find_entry(span) {
-            let local_span = Span {
-                start: span.start.saturating_sub(entry.base_offset),
-                end: span.end.saturating_sub(entry.base_offset),
-            };
+        if let Some((entry, local_span)) = self.locate_span(span) {
             diagnostics::format_structured_diagnostic(
                 kind,
                 code,
@@ -145,22 +145,24 @@ enum VisitState {
     Visited,
 }
 
-struct Loader {
+struct Loader<'a> {
     source_map: SourceMap,
     states: HashMap<PathBuf, VisitState>,
     stack: Vec<PathBuf>,
     merged_items: Vec<TopLevelItem>,
     entry_dir: PathBuf,
+    overlays: &'a HashMap<PathBuf, String>,
 }
 
-impl Loader {
-    fn new(entry_dir: PathBuf) -> Self {
+impl<'a> Loader<'a> {
+    fn new(entry_dir: PathBuf, overlays: &'a HashMap<PathBuf, String>) -> Self {
         Self {
             source_map: SourceMap::new(),
             states: HashMap::new(),
             stack: Vec::new(),
             merged_items: Vec::new(),
             entry_dir,
+            overlays,
         }
     }
 
@@ -174,9 +176,12 @@ impl Loader {
         }
     }
 
-    fn visit(&mut self, canon_path: PathBuf, is_entry: bool) -> Result<(), LoadError> {
-        let source = fs::read_to_string(&canon_path).map_err(|e| {
-            let file = canon_path.to_string_lossy().into_owned();
+    fn read_source(&self, path: &Path) -> Result<String, LoadError> {
+        if let Some(overlay) = lookup_overlay(path, self.overlays) {
+            return Ok(overlay.clone());
+        }
+        fs::read_to_string(path).map_err(|e| {
+            let file = path.to_string_lossy().into_owned();
             let raw_msg = format!("Erro ao ler '{file}': {e}");
             let hint =
                 Some("Verifique permissões de leitura e se o arquivo é UTF-8 válido.".to_string());
@@ -195,7 +200,11 @@ impl Loader {
                 ),
                 diagnostics: vec![diag],
             }
-        })?;
+        })
+    }
+
+    fn visit(&mut self, canon_path: PathBuf, is_entry: bool) -> Result<(), LoadError> {
+        let source = self.read_source(&canon_path)?;
 
         let path_str = canon_path.to_string_lossy().into_owned();
         let base_offset = self.source_map.add_file(path_str, source);
@@ -284,7 +293,7 @@ impl Loader {
 
         for (import_path, span) in imports {
             let candidate = parent_dir.join(&import_path);
-            let dep_canon = fs::canonicalize(&candidate).map_err(|e| {
+            let dep_canon = resolve_path(&candidate, self.overlays).map_err(|e| {
                 let raw_msg = format!(
                     "Não foi possível localizar o arquivo importado '{import_path}': {e}"
                 );
@@ -356,8 +365,84 @@ impl Loader {
     }
 }
 
-pub fn load_program(entry_path: &str) -> Result<(Program, SourceMap), LoadError> {
-    let canon_entry = fs::canonicalize(entry_path).map_err(|e| {
+fn normalize_path(path: &Path) -> PathBuf {
+    let abs = if path.is_relative() {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    out
+}
+
+fn lookup_overlay<'a>(
+    path: &Path,
+    overlays: &'a HashMap<PathBuf, String>,
+) -> Option<&'a String> {
+    if overlays.is_empty() {
+        return None;
+    }
+    if let Some(src) = overlays.get(path) {
+        return Some(src);
+    }
+    let norm = normalize_path(path);
+    if let Some(src) = overlays.get(&norm) {
+        return Some(src);
+    }
+    let canon = fs::canonicalize(path).ok();
+    if let Some(ref c) = canon {
+        if let Some(src) = overlays.get(c) {
+            return Some(src);
+        }
+    }
+    for (k, v) in overlays {
+        if normalize_path(k) == norm {
+            return Some(v);
+        }
+        if let Some(ref c) = canon {
+            if fs::canonicalize(k).ok().as_ref() == Some(c) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_path(
+    candidate: &Path,
+    overlays: &HashMap<PathBuf, String>,
+) -> Result<PathBuf, std::io::Error> {
+    match fs::canonicalize(candidate) {
+        Ok(canon) => Ok(canon),
+        Err(err) => {
+            if lookup_overlay(candidate, overlays).is_some() {
+                Ok(normalize_path(candidate))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+pub fn load_program_with_overlays(
+    entry_path: &str,
+    overlays: &HashMap<PathBuf, String>,
+) -> Result<(Program, SourceMap), LoadError> {
+    let canon_entry = resolve_path(Path::new(entry_path), overlays).map_err(|e| {
         let raw_msg = format!("Não foi possível localizar o arquivo '{entry_path}': {e}");
         let hint = Some("Verifique se o caminho do arquivo .txr está correto.".to_string());
         let diag = Diagnostic {
@@ -381,7 +466,7 @@ pub fn load_program(entry_path: &str) -> Result<(Program, SourceMap), LoadError>
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let mut loader = Loader::new(entry_dir);
+    let mut loader = Loader::new(entry_dir, overlays);
     loader.visit(canon_entry, true)?;
 
     Ok((
@@ -390,6 +475,10 @@ pub fn load_program(entry_path: &str) -> Result<(Program, SourceMap), LoadError>
         },
         loader.source_map,
     ))
+}
+
+pub fn load_program(entry_path: &str) -> Result<(Program, SourceMap), LoadError> {
+    load_program_with_overlays(entry_path, &HashMap::new())
 }
 
 fn stmt_span(stmt: &Stmt) -> Span {

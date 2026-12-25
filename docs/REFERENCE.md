@@ -1,6 +1,6 @@
-# Trix `v1.3.0` — Referência Rápida da Linguagem
+# Trix `v1.4.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.3.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.4.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -297,6 +297,7 @@ try (
 | `trix <arq.txr> [saida.mjs] [--target=node\|--target=web]` | Alias retrocompatível para `trix build` |
 | `trix run <arq.txr> [saida.mjs]` | Compila (`--target=node`) e executa via `node` (fallback `bun`), herdando `stdio` |
 | `trix dev <arq.txr> [--port <n>]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
+| `trix lsp` | Inicia o servidor LSP oficial (`trix-lsp`, localizado ao lado de `trix` ou no `PATH`) via `stdio` |
 | `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
 | `trix check --json [--target=node\|--target=web] <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
@@ -306,6 +307,12 @@ try (
 | `trix -h` / `--help` | Exibe ajuda de uso |
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
+
+### Arquitetura Workspace e Language Server `trix-lsp` (`v1.4.0`)
+
+- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp"]`. O compilador `trix` na raiz permanece **100% livre de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`).
+- **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas e campos de `struct`), `go-to-definition` entre arquivos `.txr`, `completion` (`:` para stdlib e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
+- **Extensão VS Code (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep com configuração opcional `trix.lspPath` e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido.
 
 ### Alvos de Compilação, Tree-Shaking e `trix dev` (`v1.3.0`)
 
