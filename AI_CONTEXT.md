@@ -209,3 +209,18 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 4. **Adicione testes automatizados** (unitários/integração e, quando aplicável, execução real do `.mjs` gerado no Node.js ou Bun) para toda feature ou correção de bug.
 5. **Priorize interoperabilidade com JS/npm** para acelerar a utilidade prática da linguagem sem reescrever o ecossistema do zero.
 6. **Não adicione dependências externas desnecessárias** ao `Cargo.toml` no núcleo do compilador (a menos que seja realmente justificado, como `tower-lsp` para o LSP futuro).
+7. **Siga o fluxo fixo de Git, versionamento e push** descrito na seção `§9` abaixo.
+
+---
+
+## 9. Fluxo Fixo de Git, Versionamento e GitHub
+
+A IA deve gerenciar versionamento, commits e push para `origin main` (`https://github.com/F4R0F4/Trix.git`) como parte fixa do fluxo de trabalho:
+
+1. **Gatilho:** sempre que uma feature, correção ou etapa estiver concluída e verificada (`cargo test` passando com **0 erros e 0 warnings**).
+2. **Commit semântico:** executar `git add` apenas dos arquivos relevantes (respeitando `.gitignore`) e criar commit no padrão **Conventional Commits** (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
+3. **Versionamento e tags:**
+   - **Mudança menor / fix / docs:** apenas commit e `git push origin main`.
+   - **Feature ou milestone fechada (ex.: `v0.4.0`, `v0.4.1`):** atualizar `version` no `Cargo.toml` (SemVer), atualizar `AI_CONTEXT.md`, commitar, criar tag anotada (`git tag -a vX.Y.Z -m "..."`) e rodar `git push origin main --tags`.
+4. **Segurança:** nunca commitar se `cargo test` falhar, nunca usar `git push --force` e nunca sobrescrever histórico sem pedido explícito do usuário.
+5. **Credenciais:** se `git push` falhar por falta de autenticação (sempre usar `GIT_TERMINAL_PROMPT=0` para evitar travamento interativo), avisar o usuário ao final com o commit/tag já prontos localmente.
