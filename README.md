@@ -6,6 +6,8 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
+> **Referência rápida completa (`v1.0.1`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI e guia anti-alucinação em ~350 linhas).
+
 ## Destaques da v1.0.0
 
 - **CLI oficial completa (`build`, `run`, `check`, `fmt`, `--version`, `--help`):**
@@ -118,6 +120,7 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
+- **Referência rápida da linguagem (`v1.0.1`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)

@@ -1,0 +1,352 @@
+# Trix `v1.0.1` — Referência Rápida da Linguagem
+
+Fonte da verdade: compilador Rust `v1.0.1` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+
+---
+
+## 1. Modelo Mental em 5 Pontos
+
+1. **Arquivo e saída:** código-fonte `.txr` compilado por um compilador Rust (zero deps) para um **único bundle JavaScript ESModule (`.mjs`)** compatível com Node.js e Bun.
+2. **Tipagem estática estrita:** toda variável tem tipo explícito em `vars(...)`; **zero coerção implícita** (`num`, `text`, `char`, `bool`, `list<T>`, `struct`).
+3. **Reatividade lazy (`let`):** `let (expr = destino)` cria um getter JS reavaliado a cada leitura, com detecção estática de ciclos; alvos de `let` são somente-leitura.
+4. **Ciclo de vida de blocos (`load:` / `kill:`):** blocos são camadas assíncronas idempotentes por nome (`_active: Map<nome, AbortController>`); `kill:alvo()` aborta operações `await` pendentes cooperativamente.
+5. **Funções puras (`fn`):** funções síncronas isoladas em escopo local (sem acesso a globais nem I/O), com retorno garantido em todo caminho e recursão livre — seguras dentro de `let`.
+
+---
+
+## 2. Léxico & Sintaxe Base
+
+- **Comentários:** `<>` até o fim da linha (não existe comentário em bloco).
+- **Strings:** somente **aspas simples `'...'`**, sem `\n` literal. Escapes aceitos: `\n`, `\t`, `\'`, `\\`.
+- **Interpolação (somente em argumentos de `console:print` / `console:printLine`):**
+  - Junte 2+ partes adjacentes separadas por espaço: `'Total: ' total ' itens'`.
+  - **Obrigatório usar parênteses** para expressões, chamadas de `fn` e acessos encadeados: `'Dobro: ' (v1 * 2)`, `'Badge: ' (format(x))`.
+  - Módulos `list:` e `text:` funcionam diretamente em interpolação (`'len=' list:len(xs)`).
+  - Um único argumento entre parênteses (ex.: `console:printLine((v1 * 2))`) é expressão, não interpolação.
+- **Números:** IEEE 754 `f64` (`0`, `42`, `3.14`). Rejeita `12.` e `12.34.56`; aceita `0..10` e `0.5..10.5`.
+- **Identificadores:** Unicode (`is_alphabetic() || '_'` seguido de `is_alphanumeric() || '_'`).
+- **Delimitadores / símbolos especiais:** `( )` `[ ]` `:` `,` `.` `..` `->` `|` `=` `==` `!=` `<` `<=` `>` `>=` `+` `-` `*` `/` `%`.
+
+### As 31 Palavras Reservadas
+
+| Categoria | Palavras |
+| --- | --- |
+| Estrutura / Declaração | `vars`, `struct`, `fn`, `return`, `import`, `let`, `attribute` |
+| Tipos | `num`, `text`, `char`, `bool`, `list` |
+| Fluxo / Erros | `if`, `then`, `else`, `end`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw` |
+| Lógicos / Ciclo / Literais | `or`, `and`, `not`, `load`, `kill`, `true`, `false` |
+
+> `console`, `math`, `json`, `file`, `time` e `http` são nomes de módulo (não reservados). `list` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
+
+---
+
+## 3. Sistema de Tipos
+
+| Tipo Trix | Equivalente JS | Valor padrão | Notas |
+| --- | --- | --- | --- |
+| `num` | `number` (`f64`) | `0` | Única opção numérica (inteiros e floats) |
+| `text` | `string` | `""` | UTF-8 |
+| `char` | `string` (len ≤ 1) | `""` | Retornado por `readChar`/`readKey`; compatível só com `char` |
+| `bool` | `boolean` | `false` | Literais `true`, `false` |
+| `list<T>` | `Array<T>` (1D) | `[]` | `T` pode ser escalar ou `struct`; `list<list<T>>` proibido |
+| `Nome` (`struct`) | `Object` | `_default_Nome()` | Campos escalares, `list<T>` ou outra `struct` (sem ciclos) |
+
+### Listas (`list<T>`)
+```trix
+vars(
+  list<num>: scores
+)
+attribute:scores = [10, 20, 30]   <> literal homogêneo
+attribute:scores = []             <> [] exige tipo esperado no contexto
+attribute:scores[0] = 99          <> escrita; RangeError se índice inválido
+```
+- **Leitura:** `scores[i]` exige `i: num`, retorna `T` (`RangeError` se `!Number.isInteger(i) || i < 0 || i >= len`).
+
+### Registros (`struct`)
+```trix
+struct User(
+  text: name
+  num: age
+  list<text>: tags
+)
+attribute:u = User(name = 'Ana', age = 25, tags = [])  <> usa '=', todos os campos obrigatórios
+attribute:u = User()                                   <> construtor padrão (_default_User())
+attribute:u.age = 26                                   <> escrita em campo
+attribute:users[0].tags[0] = 'core'                    <> caminho encadeado
+```
+- Ordem dos campos no literal é livre; campos duplicados, ausentes ou desconhecidos são erro semântico.
+- Definições cíclicas (`Node -> Node`, `A -> B -> A`) são proibidas em tempo de compilação.
+- `list<T>` e `struct` têm **semântica por referência** em JS; cada `vars(...)` ou `Nome()` chama `_default_Nome()` gerando novas instâncias de arrays/objetos internos.
+- Nomes de `struct`, `fn`, blocos e `vars` globais não podem colidir entre si.
+
+---
+
+## 4. Variáveis, Escopo e Reatividade
+
+### `vars(...)` — Global vs Local
+```trix
+vars(
+  num: a, b, total
+  text: label
+)
+```
+- **Global:** no nível superior (`state.*`).
+- **Local:** diretamente no corpo de um bloco ou `fn` (`_local_*`, reiniciado a cada execução).
+- **Sem hoisting:** declare antes de usar. **Proibido** dentro de `if`, `else`, `while`, `for`, `try` e `catch`.
+
+### `attribute:` (mutação obrigatória)
+```trix
+attribute:a = 10
+attribute:u.age = 20
+attribute:xs[0] = 5
+```
+- Não existe `x = 10` solto; toda atribuição usa `attribute:`.
+- Proibido em: alvos de `let`, parâmetros de bloco/`fn`, variável de iteração `for` e `err` do `catch`.
+
+### `let (expr = destino)` (fórmula reativa lazy)
+```trix
+let (v1 / v2 = result)
+let (add(v1, v2) = sum)
+let (list:len(items) = count)
+```
+- Avaliada da esquerda para a direita quando `destino` é lido (getter JS em `state`).
+- **Alvo único e somente-leitura** (`attribute:` no alvo e dois `let` para o mesmo alvo dão erro).
+- **Escopo:** apenas no nível superior ou corpo direto de bloco. **Proibido** dentro de `if`/`else`, `while`/`for`, `try`/`catch` e `fn`.
+- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`).
+- **Detecção de ciclos (DFS 3-cores):** detecta ciclos diretos e indiretos, inclusive através de argumentos de `fn`, listas e campos de `struct`.
+
+### Regras de Escopo e Shadowing (`v1.0.1`)
+
+| Contexto | Pode colidir com `vars` global? | Pode colidir com local no mesmo escopo? | Mutável? |
+| --- | --- | --- | --- |
+| Parâmetro de bloco | Não | Não | Não |
+| `vars(...)` local de bloco | Não | Não | Sim |
+| `for` / `catch` em bloco | Não | Não | Não |
+| Parâmetro de `fn` pura | **Sim (isolada)** | Não | Não |
+| `vars(...)` local de `fn` | **Sim (isolada)** | Não | Sim |
+| `for` / `catch` em `fn` | **Sim (isolada)** | Não | Não |
+
+---
+
+## 5. Operadores e Precedência
+
+Da **maior** para a **menor** precedência:
+
+| Prior. | Operadores | Assoc. | Tipos (entrada → saída) |
+| --- | --- | --- | --- |
+| 1 | Literais, `(expr)`, `fn(...)`, `mod:acao(...)`, `.campo`, `[idx]` | Esq. | Conforme símbolo |
+| 2 | `-` (unário) | Dir. | `num → num` |
+| 3 | `*`, `/`, `%` | Esq. | `(num, num) → num` |
+| 4 | `+`, `-` | Esq. | `(num, num) → num` |
+| 5 | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Sem encadear** | `==`/`!=`: `(T, T) → bool`; ordem: `(num, num) → bool` |
+| 6 | `not` (unário) | Dir. | `bool → bool` |
+| 7 | `and` | Esq. | `(bool, bool) → bool` |
+| 8 | `or` | Esq. | `(bool, bool) → bool` |
+
+- **Comparação encadeada proibida:** `a > b > c` e `a == b == c` geram erro de parse.
+- **Comparação distribuída (estrita):** `A (or|and) B <op> X` equivale a `(A <op> X) (||/&&) (B <op> X)` (ex.: `if v1 or v2 == 0 then`).
+- **Divisão e resto por zero (`/` e `%`):** seguem IEEE 754 do JS (`Infinity`, `-Infinity`, `NaN`; `%` preserva sinal do dividendo: `-7 % 2 == -1`).
+
+---
+
+## 6. Estrutura, Blocos e Controle de Fluxo
+
+### Blocos, Ciclo de Vida e Pipe (`|`)
+```trix
+greet(text: name, num: times)(
+  vars(num: i)
+  console:printLine(name ' x' times)
+)
+load:greet('Ana', 2) | kill:main()
+```
+- `main(...)` é um bloco nomeado comum; o ponto de entrada é a instrução de topo `load:main()`.
+- `load:nome(args)`: idempotente por nome do bloco (`_active`). Chamadas recursivas diretas/indiretas para um bloco ativo são ignoradas.
+- `kill:nome()`: sem argumentos; aborta `_active.get("nome")?.abort()`. No bloco atual, retorna imediatamente; entre blocos, propaga `signal` para `console:read*`/`file:*`/`time:sleep`/`http:*` e verifica `if (_ctrl.signal.aborted) return;` após `await`, condições assíncronas de `if`/`while`, no topo de loops e no início do `catch`.
+- Pipe `|`: encadeia statements sequencialmente na mesma linha.
+
+### Módulos Multi-Arquivo (`import`)
+```trix
+import './models.txr'
+import './sub/utils.txr'
+```
+- Somente nível superior; caminhos relativos ao arquivo que importa.
+- Suporta imports transitivos e grafos em diamante (deduplicados por caminho canônico).
+- Ciclos (`a.txr -> b.txr -> a.txr`) geram erro de compilação com a cadeia do ciclo.
+- Compartilha `struct`, `fn`, blocos e `vars(...)` globais em um **único bundle `.mjs`**.
+- **Proibido** ter instruções executáveis de topo (`load:main()`, `attribute:`, `console:*`) em arquivos importados.
+
+### Funções Puras (`fn` e `return`)
+```trix
+fn clamp(num: x, num: lo, num: hi) -> num (
+  if x < lo then return lo
+  else if x > hi then return hi
+  else return x
+  end
+)
+```
+- Aceita 0+ parâmetros tipados (`fn answer() -> num ( return 42 )`) e recursão direta/indireta.
+- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`math:`/`text:`/`json:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
+- **Retorno garantido:** todo caminho deve terminar em `return <expr>` (tipo exato) ou `throw <text>`. `if`/`else if`/`else` e `try`/`catch` garantem retorno somente se todos os ramos garantirem. `while`/`for` são conservadores (não garantem retorno sozinhos).
+
+### Condicionais (`if` / `else if` / `else` / `end`)
+```trix
+if x == 0 then kill:main()                   <> inline (sem end)
+
+if n < 0 then                                <> multilinha com else if (único end)
+  console:printLine('neg')
+else if n == 0 then
+  console:printLine('zero')
+else
+  console:printLine('pos')
+end
+```
+- Condição estritamente `bool`. `else` seguido de quebra de linha + `if` mantém `end` aninhado retrocompatível.
+
+### Loops (`while`, `for`, `break`, `continue`)
+```trix
+while (running) (
+  if stop then break
+)
+for (i in 0..10) (        <> semiaberto [0, 10), i: num somente-leitura
+  if i % 2 == 0 then continue
+)
+for (item in items) (     <> item: T somente-leitura inferido de list<T>
+  console:printLine(item)
+)
+```
+- Condição de `while` estritamente `bool`; limites de `0..10` (`num`) avaliados uma única vez antes do loop.
+- `break` e `continue` permitidos apenas dentro de loops.
+
+### Erros (`try` / `catch` / `throw`)
+```trix
+try (
+  throw 'falha'
+) catch (err) (           <> err: text somente-leitura
+  console:printLine(err)
+)
+```
+- `throw <expr>` exige `text` (emite `throw new Error(<expr>);`). Em blocos, se `<expr>` contiver chamada assíncrona, checa `if (_ctrl.signal.aborted) return;` antes de lançar.
+- `catch (err)` extrai `raw instanceof Error ? raw.message : String(raw)`. Em blocos, aborto ativo sai limpo sem entrar no corpo do `catch`.
+
+---
+
+## 7. Biblioteca Padrão (Tabela Completa)
+
+| Módulo:Ação | Assinatura | Retorno | Sync/Async | `fn`/`let` | Notas / Erros em runtime |
+| --- | --- | --- | --- | --- | --- |
+| `console:print(...)` | args interpoláveis | void | Async | Não / Não | Sem quebra de linha; proibido em expr |
+| `console:printLine(...)` | args interpoláveis | void | Async | Não / Não | Com quebra de linha; proibido em expr |
+| `console:read(prompt?)` | `text?` | `text` | Async | Não / Não | `trim()`; `""` em EOF/abort |
+| `console:readNum(prompt?)` | `text?` | `num` | Async | Não / Não | Aceita `,`/`.`; repete se inválido; `0` em abort |
+| `console:readChar(prompt?)` | `text?` | `char` | Async | Não / Não | 1º char após `trim()`; `""` em vazio/abort |
+| `console:readBool(prompt?)` | `text?` | `bool` | Async | Não / Não | `y/yes/s/sim/true/1` ou `n/no/nao/não/false/0` |
+| `console:readKey(prompt?)` | `text?` | `char` | Async | Não / Não | Raw mode em TTY (`Ctrl+C` exit 0); fallback linha |
+| `list:len(xs)` | `(list<T>)` | `num` | Sync | Sim / Sim | Puro |
+| `list:slice(xs, a, b)` | `(list<T>, num, num)` | `list<T>` | Sync | Sim / Sim | Puro; retorna nova cópia `[a, b)` |
+| `list:concat(a, b)` | `(list<T>, list<T>)` | `list<T>` | Sync | Sim / Sim | Puro; exige mesmo `T` |
+| `list:push(xs, val)` | `(mut list<T>, T)` | void | Sync | Só local / Não | Mutador; aceita caminho mutável (`u.tags`) |
+| `list:pop(xs)` | `(mut list<T>)` | `T` | Sync | Só local / Não | Mutador; `RangeError` se vazia |
+| `list:removeAt(xs, idx)` | `(mut list<T>, num)` | `T` | Sync | Só local / Não | Mutador; `RangeError` se índice inválido |
+| `list:clear(xs)` | `(mut list<T>)` | void | Sync | Só local / Não | Mutador; esvazia in-place |
+| `math:abs/floor/ceil/round/sqrt(x)` | `(num)` | `num` | Sync | Sim / Sim | Puro (`Math.*`) |
+| `math:min/max/pow(a, b)` | `(num, num)` | `num` | Sync | Sim / Sim | Puro (`Math.*`) |
+| `text:len(s)` | `(text)` | `num` | Sync | Sim / Sim | Puro (`.length`) |
+| `text:upper/lower/trim(s)` | `(text)` | `text` | Sync | Sim / Sim | Puro |
+| `text:contains(s, sub)` | `(text, text)` | `bool` | Sync | Sim / Sim | Puro (`.includes`) |
+| `text:replace(s, from, to)` | `(text, text, text)` | `text` | Sync | Sim / Sim | Puro (`.replaceAll`) |
+| `text:split(s, sep)` | `(text, text)` | `list<text>` | Sync | Sim / Sim | Puro |
+| `text:join(parts, sep)` | `(list<text>, text)` | `text` | Sync | Sim / Sim | Puro |
+| `json:stringify(val)` | `(T)` | `text` | Sync | Sim / Sim | Puro; escalar, `list<T>` ou `struct` |
+| `json:parse(raw)` | `(text)` | `T` (contexto) | Sync | Sim / Sim | Exige tipo esperado; `TypeError`/`SyntaxError`; ignora extras em `struct` |
+| `file:read(path)` | `(text)` | `text` | Async | Não / Não | UTF-8 (`node:fs/promises`); `""` em abort |
+| `file:write(path, content)` | `(text, text)` | void | Async | Não / Não | Sobrescreve UTF-8; proibido em expr |
+| `file:append(path, content)` | `(text, text)` | void | Async | Não / Não | Acrescenta UTF-8; proibido em expr |
+| `file:exists(path)` | `(text)` | `bool` | Async | Não / Não | `fs.access`; `false` se inexistente/abort |
+| `time:now()` | `()` | `num` | **Sync** | Não / Não | Impuro (`Date.now()`) |
+| `time:sleep(ms)` | `(num)` | void | Async | Não / Não | Proibido em expr; `clearTimeout` no abort |
+| `http:get(url)` | `(text)` | `text` | Async | Não / Não | `fetch` + `signal`; `Error` se `!res.ok` |
+| `http:post(url, body)` | `(text, text)` | `text` | Async | Não / Não | `text/plain; charset=utf-8`; `Error` se `!res.ok` |
+| `http:postJson(url, body)` | `(text, text)` | `text` | Async | Não / Não | `application/json`; `Error` se `!res.ok` |
+
+> Módulos `list:`, `math:`, `text:`, `json:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
+
+---
+
+## 8. CLI e Formatador (`trix`)
+
+| Comando | Ação |
+| --- | --- |
+| `trix build <arq.txr> [saida.mjs]` | Compila (com imports) para bundle único (padrão `dist/<stem>.mjs`) |
+| `trix <arq.txr> [saida.mjs]` | Alias retrocompatível para `trix build` |
+| `trix run <arq.txr> [saida.mjs]` | Compila e executa via `node` (fallback `bun`), herdando `stdio` |
+| `trix check <arq.txr>` | Valida loader + semântica sem emitir `.mjs` (exit 0 ou diagnósticos) |
+| `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
+| `trix fmt --check <arq.txr>` | Exit 1 se não estiver formatado (uso em CI) |
+| `trix fmt --stdin` | Lê de `stdin`, escreve formatado em `stdout`; erro vai **só** em `stderr` (exit 1) |
+| `trix -V` / `--version` | Exibe `trix <versão>` (`CARGO_PKG_VERSION`) |
+| `trix -h` / `--help` | Exibe ajuda de uso |
+
+**Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
+
+---
+
+## 9. Armadilhas Comuns (Guia Anti-Alucinação)
+
+- **Não existe** `"aspas duplas"`, `{ chaves }`, `;` ou `//` / `/* */` — use `'...'`, `(...)` e `<>`.
+- **Não existem** `map<K, V>`, tuplas, `null`/`undefined`, `any`, `list<list<T>>` nem `switch`/`match`.
+- **Atribuição sem `attribute:`** (`x = 5`) é erro de parse — use `attribute:x = 5`.
+- **Literal de `struct` com `:`** (`User(name: 'Ana')`) é erro — use `=` (`User(name = 'Ana')`).
+- **`[]` ou `json:parse(raw)` sem tipo esperado no contexto** gera erro semântico.
+- **`vars(...)` local ou `let` dentro de `if`/`while`/`for`/`try`/`catch`** é erro (`let` também é proibido em `fn`).
+- **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:` e `http:` são proibidos em `fn` e `let`.
+- **Comparação encadeada** (`a < b < c`) é erro; `if x then ...` exige `x: bool` (sem *truthiness*).
+- **`attribute:` em parâmetro, `for`, `catch` ou alvo de `let`** é erro semântico.
+- **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.
+- **Mutadores de `list:`** não aceitam `xs` imutável nem interpolação; em `fn`, apenas `vars(...)` local.
+- **Conversão implícita não existe:** não concatene `'x' + 1` — use interpolação em `console:printLine('x' 1)`.
+
+---
+
+## 10. Exemplo Completo Compacto
+
+```trix
+struct Item(
+  text: name
+  num: price
+)
+
+fn calcTotal(list<Item>: xs) -> num (
+  vars(
+    num: sum
+  )
+  for (it in xs) (
+    if it.price < 0 then throw 'preço negativo'
+    attribute:sum = sum + it.price
+  )
+  return sum
+)
+
+vars(
+  list<Item>: cart
+  num: total
+)
+
+main(
+  let (calcTotal(cart) = total)
+  attribute:cart = [Item(name = 'Livro', price = 40), Item(name = 'Café', price = 15)]
+  list:removeAt(cart, 1)
+  try (
+    if total > 30 then
+      console:printLine('alto=' total)
+    else if total > 0 then
+      console:printLine('baixo=' total)
+    else
+      console:printLine('vazio')
+    end
+  ) catch (err) (
+    console:printLine('erro=' err)
+  )
+)
+
+load:main()
+```
