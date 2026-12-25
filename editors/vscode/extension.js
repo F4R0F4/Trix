@@ -586,10 +586,63 @@ function activate(context) {
     ":"
   );
 
+  const STDLIB_MODULES = [
+    "console",
+    "list",
+    "math",
+    "text",
+    "json",
+    "convert",
+    "file",
+    "time",
+    "http",
+  ];
+
+  const wordCompletionProvider = vscode.languages.registerCompletionItemProvider("trix", {
+    provideCompletionItems(document, position) {
+      const linePrefix = document.lineAt(position).text.slice(0, position.character);
+      if (/\b[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_]*$/.test(linePrefix)) {
+        return undefined;
+      }
+
+      const items = [];
+
+      for (const modName of STDLIB_MODULES) {
+        const item = new vscode.CompletionItem(`${modName}:`, vscode.CompletionItemKind.Module);
+        item.filterText = modName;
+        item.insertText = `${modName}:`;
+        item.detail = `Módulo stdlib ${modName}:`;
+        item.command = {
+          command: "editor.action.triggerSuggest",
+          title: "Sugerir ações do módulo",
+        };
+        items.push(item);
+      }
+
+      const structRegex = /^\s*struct\s+([A-Z][A-Za-z0-9_]*)\s*\(/gm;
+      const seenStructs = new Set();
+      const docText = document.getText();
+      let match;
+      while ((match = structRegex.exec(docText)) !== null) {
+        const name = match[1];
+        if (seenStructs.has(name)) continue;
+        seenStructs.add(name);
+        const item = new vscode.CompletionItem(`${name}: `, vscode.CompletionItemKind.Struct);
+        item.filterText = name;
+        item.insertText = new vscode.SnippetString(`${name}: $0`);
+        item.detail = `struct ${name} (declaração de tipo)`;
+        items.push(item);
+      }
+
+      return items;
+    },
+  });
+
   context.subscriptions.push(
     diagnosticCollection,
     formattingProvider,
     completionProvider,
+    wordCompletionProvider,
     vscode.workspace.onDidOpenTextDocument(runCheck),
     vscode.workspace.onDidSaveTextDocument(runCheck),
     vscode.workspace.onDidCloseTextDocument((doc) => {

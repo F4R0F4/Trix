@@ -85,5 +85,79 @@
       ")"
     ],
     "description": "Bloco de tratamento de erros try / catch"
+  },
+  "Type num": {
+    "prefix": "num",
+    "body": "num: $0",
+    "description": "Declaração de tipo num com ':' e espaço"
+  },
+  "Type text": {
+    "prefix": "text",
+    "body": "text: $0",
+    "description": "Declaração de tipo text com ':' e espaço"
+  },
+  "Type char": {
+    "prefix": "char",
+    "body": "char: $0",
+    "description": "Declaração de tipo char com ':' e espaço"
+  },
+  "Type bool": {
+    "prefix": "bool",
+    "body": "bool: $0",
+    "description": "Declaração de tipo bool com ':' e espaço"
+  },
+  "Type list": {
+    "prefix": "list",
+    "body": "list<${1|num,text,char,bool|}>: $0",
+    "description": "Declaração de lista tipada list<T> com ':' e espaço"
+  },
+  "Attribute Assignment": {
+    "prefix": [
+      "attribute",
+      "attr"
+    ],
+    "body": "attribute:${1:alvo} = $0",
+    "description": "Atribuição reativa attribute:alvo = valor"
+  },
+  "Load Block": {
+    "prefix": "load",
+    "body": "load:${1:main}($0)",
+    "description": "Ativa um bloco nomeado de forma idempotente"
+  },
+  "Kill Block": {
+    "prefix": "kill",
+    "body": "kill:${1:main}()",
+    "description": "Encerra imediatamente um bloco ativo"
+  },
+  "Reactive Let Formula": {
+    "prefix": "let",
+    "body": "let (${1:expr} = ${2:destino})$0",
+    "description": "Declara fórmula reativa lazy let (expr = destino)"
+  },
+  "Else If Branch": {
+    "prefix": [
+      "elif",
+      "else if"
+    ],
+    "body": [
+      "else if ${1:condicao} then",
+      "  $0"
+    ],
+    "description": "Ramo condicional else if / then"
+  },
+  "Import Module": {
+    "prefix": "import",
+    "body": "import './${1:modulo}.txr'$0",
+    "description": "Importa outro arquivo .txr"
+  },
+  "Throw Error": {
+    "prefix": "throw",
+    "body": "throw '${1:mensagem}'$0",
+    "description": "Lança um erro de texto capturável por try/catch"
+  },
+  "Return Statement": {
+    "prefix": "return",
+    "body": "return $0",
+    "description": "Retorna valor de uma função pura fn"
   }
 }
