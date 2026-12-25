@@ -1,0 +1,387 @@
+# Trix Language Specification (`v0.3`)
+
+- **Extensão de arquivo:** `.txr`
+- **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
+- **Compilador:** Rust
+- **Objetivos:** sintaxe legível e próxima da fala humana, reatividade nativa, controle explícito de ciclo de vida de blocos (`load:` / `kill:`), zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
+
+---
+
+## 1. Estrutura de Blocos e Ciclo de Vida
+
+O código Trix é organizado em **blocos nomeados** com parênteses `nome( ... )`. Não usa chaves `{}` nem ponto e vírgula `;`.
+
+- **Declaração de variáveis:** bloco `vars( ... )`.
+- **Blocos de lógica / camadas:** `main( ... )`, `menu( ... )`, `calc( ... )`, etc.
+- **Comentários:** linha única começando com `<>`.
+
+### Regras Semânticas de Ciclo de Vida (`v0.3`)
+1. **Blocos independentes:** cada bloco possui seu próprio estado de execução (`active: bool`). Ativar um bloco não encerra nem altera outros blocos automaticamente. (Grupos/hierarquias de camadas ficam para versões futuras.)
+2. **`load:nome(args)` é idempotente:** inicia/ativa o bloco apenas se ele não estiver ativo. A idempotência continua sendo verificada pelo nome do bloco: se `nome` já estiver em execução, novas chamadas `load:nome(...)` são ignoradas em vez de duplicar instâncias.
+3. **`kill:nome()` tem efeito imediato e cancelamento real entre blocos (`AbortController`):**
+   - O runtime mantém `_active = new Map()` mapeando `nome -> AbortController`.
+   - Ao entrar em `_block_nome(...)`, é criado um `_ctrl = new AbortController()` registrado em `_active.set("nome", _ctrl)` e removido no `finally` apenas se `_active.get("nome") === _ctrl`.
+   - `kill:alvo()` executa `_active.get("alvo")?.abort(); _active.delete("alvo");` (sem argumentos). Quando `alvo` é o bloco atual, também emite `return;` imediato.
+   - Operações assíncronas do runtime (`_console.read*` / `readKey` e futuros módulos assíncronos) aceitam `{ signal }` opcional e encerram a espera quando `signal` é abortado.
+   - Após cada `await` (inclusive `load:outro(...)`) e no início de cada iteração de loop (`while`/`for`), o código gerado verifica cooperativamente `if (_ctrl.signal.aborted) return;`, garantindo parada limpa e determinística mesmo em `kill:` cruzado.
+
+```trix
+<> Exemplo de controle de camadas
+vars(
+  text: name
+)
+
+main(
+  attribute:name = console:read('Name: ')
+  console:printLine('Hello, ' name)
+  kill:main()
+  console:printLine('Nunca será executado')
+)
+
+load:main()
+```
+
+### 1.1 Blocos com Parâmetros e Escopo Local (`v0.2`)
+
+A partir da `v0.2`, blocos podem declarar parâmetros tipados e variáveis locais:
+
+- **Sintaxe:** `nome(tipo: p1, tipo: p2)( ... )` na definição do bloco e `load:nome(arg1, arg2)` na chamada, com checagem estática de aridade e tipos.
+  - Blocos sem parâmetros mantêm a forma retrocompatível `nome( ... )` e chamada `load:nome()`.
+- **Escopo local:** `vars( ... )` pode ser declarado diretamente no corpo de um bloco (é proibido dentro de `if`/`else`/`while`/`for`). Não há hoisting: variáveis locais devem ser declaradas antes de serem referenciadas ou atribuídas no corpo do bloco.
+- **Isolamento de `state.*`:** parâmetros e `vars(...)` locais compilam para variáveis locais JavaScript (`_local_<nome>`), reiniciadas a cada execução do bloco, sem poluir o estado global `state.*`.
+- **Mutabilidade:** variáveis de `vars(...)` locais aceitam `attribute:`; parâmetros são somente-leitura (atribuir via `attribute:` gera erro semântico).
+- **Sem shadowing:** nem parâmetros nem `vars(...)` locais podem colidir com `vars(...)` global, entre si, ou com variáveis de `for` no mesmo bloco.
+- **Idempotência e recursão:** como `load:nome(args)` é idempotente pelo nome do bloco (`_active`), chamadas recursivas diretas ou indiretas para um bloco já ativo são silenciosamente ignoradas (recursão real fica para funções `fn` na `v0.3`).
+- **Restrição de `let`:** `let` permanece exclusivo para variáveis globais (não pode apontar para nem referenciar parâmetros ou variáveis locais).
+- **Sem `return` na `v0.2`:** blocos continuam sendo camadas/procedimentos sem valor de retorno (funções com `return` ficam para a `v0.3`).
+
+```trix
+saudar(text: nome, num: vezes)(
+  vars(
+    num: total
+  )
+  for (i in 0..vezes) (
+    attribute:total = total + 1
+    console:printLine('Olá, ' nome ' #' total)
+  )
+)
+
+load:saudar('Trix', 3)
+```
+
+### 1.2 Funções Puras com Retorno: `fn` e `return` (`v0.3`)
+
+Para reutilizar lógica com retorno tipado e recursão real sem interferir no ciclo de vida de blocos (`_active`), a Trix `v0.3` introduz funções **estritamente puras** (Opção A):
+
+- **Sintaxe:**
+  ```trix
+  fn nome(tipo: p1, tipo: p2) -> tipoRetorno (
+    <instrucoes>
+    return <expr>
+  )
+  ```
+  - Aceita 0 ou mais parâmetros tipados (ex.: `fn answer() -> num ( return 42 )`).
+  - `return <expr>` só pode ser usado dentro de uma `fn`, com tipo estritamente compatível com `tipoRetorno`.
+- **Pureza estrita:** dentro de uma `fn`:
+  - **Permitido:** ler seus próprios parâmetros e `vars(...)` locais, mutar apenas suas próprias `vars(...)` locais com `attribute:`, usar `if`/`else`, `while`, `for`, `break`, `continue`, `return`, e chamar outras `fn` (incluindo **recursão direta e indireta**).
+  - **Proibido (erro semântico):** ler ou escrever variáveis globais (`vars(...)` de topo), chamar `console:*` (ou qualquer módulo assíncrono), usar `load:`/`kill:` e declarar `let`.
+- **Escopo e nomes:** parâmetros são somente-leitura, `vars(...)` locais não têm hoisting e não podem colidir entre si, com `vars(...)` global nem com `for`. Nomes de `fn` não podem colidir com nomes de blocos ou variáveis globais.
+- **Retorno garantido (definite return):** todo caminho de execução de uma `fn` deve terminar com `return <expr>` (ex.: um `if` sem `else` que só retorna no ramo `then` não satisfaz o retorno).
+- **Uso em expressões:** `nome(arg1, arg2)` pode ser usado em qualquer expressão tipada, incluindo `attribute:`, condições, `console:print*` e fórmulas reativas `let` (ex.: `let (add(v1, v2) = sum)`).
+- **Compilação JS:** compila para função síncrona `function _fn_nome(_local_p1, ...) { ... }`, sem `_active` nem `async`/`await`.
+
+```trix
+fn add(num: a, num: b) -> num (
+  return a + b
+)
+
+fn factorial(num: n) -> num (
+  if n <= 1 then return 1
+  return n * factorial(n - 1)
+)
+
+vars(
+  num: v1, v2, sum
+)
+
+main(
+  let (add(v1, v2) = sum)
+  attribute:v1 = 10
+  attribute:v2 = 5
+  console:printLine('sum=' sum ', 5!=' (factorial(5)))
+)
+
+load:main()
+```
+
+## 2. Tipos e Verificação Estática (vars)
+
+Todas as variáveis de estado são declaradas dentro de `vars( ... )`, agrupadas por tipo. `vars( ... )` pode ser declarado no nível superior (estado global `state.*`) ou diretamente no corpo de um bloco (escopo local, ver §1.1):
+
+| Tipo | Equivalente JS | Valor padrão |
+| --- | --- | --- |
+| `num` | `number` | `0` |
+| `text` | `string` | `""` |
+| `char` | `string` (1 caractere) | `""` |
+| `bool` | `boolean` | `false` |
+
+```trix
+vars(
+  num: v1, v2, result
+  text: name
+  char: option
+  bool: hasError
+)
+```
+
+### Verificação Estática de Tipos
+- A Trix aplica checagem estática em tempo de compilação, sem conversões implícitas silenciosas.
+- Atribuir um valor de tipo incompatível (ex.: `attribute:age = 'Arthur'` quando `age` é `num`) gera erro de compilação.
+- Uma variável só pode receber o resultado de um comando `console:read*` compatível com o seu tipo (`read` -> `text`, `readNum` -> `num`, `readChar`/`readKey` -> `char`, `readBool` -> `bool`).
+
+## 3. Atribuição Reativa (attribute:) e Fórmulas Lazy (let)
+
+A Trix possui reatividade nativa (semelhante a planilhas ou signals):
+
+### 3.1 attribute:alvo = valor
+Atribuição forçada e imediata (conceito similar a `!important`). Sobrescreve o valor atual da variável e dispara a atualização de qualquer fórmula `let` que dependa dela. Não pode atribuir a uma variável que seja destino de uma fórmula `let` (alvos de `let` são somente-leitura).
+
+```trix
+attribute:v1 = 10
+attribute:v2 = console:readNum('Value 2: ')
+```
+
+### 3.2 let (expressao = destino)
+Declara uma fórmula lazy e reativa da esquerda para a direita.
+- Não é calculada no momento da declaração.
+- É avaliada automaticamente sempre que `destino` for lido.
+- **Alvo único e somente-leitura:** cada variável pode ser destino de no máximo uma fórmula `let` em todo o programa e não pode ser reatribuída via `attribute:`.
+- **Escopo de declaração:** fórmulas `let` não podem ser declaradas dentro de blocos `if`/`else` ou loops (`while`/`for`); devem ser declaradas no topo ou diretamente no corpo de um bloco.
+- **Dependências em cadeia:** uma fórmula `let` pode depender de variáveis simples ou de outras fórmulas `let`.
+- **Detecção de ciclos:** dependências circulares (ex.: `let (b + 1 = a)` e `let (a + 1 = b)`) devem gerar erro semântico em tempo de compilação, evitando recursão infinita em runtime.
+- **Divisão e resto por zero (`/` e `%`):** seguem a semântica IEEE 754 do JavaScript (`Infinity`, `-Infinity` ou `NaN`, com `%` preservando o sinal do dividendo), a menos que sejam validados explicitamente no código.
+
+```trix
+let (v1 / v2 = result)
+let (result * 2 = doubled)
+```
+
+Mapeamento JS recomendado: getters dentro de um objeto de estado (`get result() { return state.v1 / state.v2; }`).
+
+## 4. Fluxo, Operadores e Encadeamento
+
+### 4.1 Encadeamento com | (Pipe)
+O operador `|` encadeia ações sequenciais na mesma linha ou dentro de um bloco `then`/`else`.
+
+```trix
+load:calc() | kill:menu()
+```
+
+### 4.2 Condicionais e Comparação Distribuída
+A Trix aceita tanto a forma explícita quanto a comparação distribuída (mais próxima da linguagem natural).
+
+**Regra de precedência (v0.1):** a comparação distribuída é suportada exclusivamente no formato simples `A (or|and) B <op> X`, onde o mesmo operador `<op>` e valor `X` se aplicam a ambos os lados. Para expressões mais complexas ou com operadores diferentes, deve-se usar a forma explícita.
+
+```trix
+<> Comparação distribuída: (v1 == 0 || v2 == 0)
+if v1 or v2 == 0 then
+  attribute:hasError = true | console:printLine('Error: values cannot be 0.')
+else
+  console:printLine('Result: ' result)
+end
+
+<> Forma explícita (obrigatória para condições mistas)
+if v1 == 0 or v2 < 0 then
+  kill:main()
+end
+```
+
+### 4.3 Operadores e Precedência (`v0.2`)
+
+A tabela abaixo define a precedência dos operadores da **menor** para a **maior**:
+
+| Nível | Operadores | Associatividade | Tipos (entrada → saída) |
+| --- | --- | --- | --- |
+| 1 | `or` | Esquerda | `(bool, bool) → bool` |
+| 2 | `and` | Esquerda | `(bool, bool) → bool` |
+| 3 | `not` (unário) | Direita | `bool → bool` |
+| 4 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Sem encadeamento | `==`/`!=`: `(T, T) → bool`; ordem: `(num, num) → bool` |
+| 5 | `+`, `-` | Esquerda | `(num, num) → num` |
+| 6 | `*`, `/`, `%` | Esquerda | `(num, num) → num` |
+| 7 | `-` (unário) | Direita | `num → num` |
+| 8 | Literais, identificadores, `modulo:acao(...)`, `(expr)` | — | Conforme símbolo/expressão |
+
+Regras estritas para os novos operadores da `v0.2`:
+
+- **`not` (negação lógica unária):**
+  - Exige operando do tipo `bool` e retorna `bool`. Qualquer outro tipo (ex.: `not 0`, `not 'a'`) gera erro semântico em tempo de compilação.
+  - Por ser associativo à direita e ficar **acima** de `and`/`or` e **abaixo** das comparações, `not not x` é válido e `not a == 0` é interpretado como `not (a == 0)`.
+  - Compila para `(!expr)` em JavaScript.
+- **`%` (resto / módulo):**
+  - Exige ambos os operandos do tipo `num` e retorna `num`. Qualquer outro tipo gera erro semântico em tempo de compilação.
+  - Possui a mesma precedência de `*` e `/` e segue a semântica IEEE 754 do JavaScript (ex.: `10 % 3 == 1`, `-7 % 2 == -1`, `10 % 0` resulta em `NaN`).
+  - Compila para `(a % b)` em JavaScript.
+
+```trix
+if not hasError and v1 % 2 == 0 then
+  console:printLine('Even: ' v1)
+end
+```
+
+### 4.4 Loops: `while`, `for`, `break` e `continue` (`v0.2`)
+
+Seguindo o estilo da linguagem, os loops usam parênteses `(...)` no lugar de chaves `{}`:
+
+#### `while`
+```trix
+while (<condicao>) (
+  <instrucoes>
+)
+```
+- `<condicao>` deve ser estritamente do tipo `bool` (aceita também comparação distribuída, ex.: `while (a or b != 0) ( ... )`). Qualquer outro tipo gera erro semântico em tempo de compilação.
+- Compila para `while (<condicao>) { ... }` em JavaScript.
+
+#### `for` (intervalo numérico)
+```trix
+for (<var> in <inicio>..<fim>) (
+  <instrucoes>
+)
+```
+- Itera sobre o intervalo numérico semiaberto `[inicio, fim)` (de `inicio` até `fim - 1`, passo `+1`). Se `inicio >= fim`, o corpo executa `0` vezes.
+- `<inicio>` e `<fim>` devem ser expressões do tipo `num` e são avaliados **uma única vez** antes do início do loop.
+- **Escopo e regras de `<var>`:**
+  - Declarada implicitamente com tipo `num` e **escopo local exclusivo** ao corpo do `for` (não deve constar em `vars(...)`).
+  - **Sem shadowing / colisão:** `<var>` não pode ter o mesmo nome de uma variável global de `vars(...)` nem de um `for` externo envolvente (erro semântico).
+  - **Somente-leitura:** `attribute:<var> = ...` dentro do loop gera erro semântico.
+  - `<inicio>` e `<fim>` são avaliados fora do escopo de `<var>` (ex.: `for (i in i..10)` é rejeitado).
+- Compila para variável local isolada (`_local_<var>`) e limite pré-calculado (`const _end_N = ...; for (let _local_<var> = ...; _local_<var> < _end_N; _local_<var>++) { ... }`).
+
+#### `break`, `continue` e restrição de `let`
+- **`break`:** encerra imediatamente o loop (`while` ou `for`) mais interno.
+- **`continue`:** pula para a próxima iteração do loop mais interno.
+- **Validação semântica:** `break` e `continue` fora de qualquer loop geram erro semântico em tempo de compilação. Podem ser usados em `if` inline e em pipes `|` dentro de loops.
+- **Proibição de `let`:** assim como em `if`/`else`, declarações `let (... = destino)` são proibidas dentro de `while` e `for`.
+
+```trix
+for (i in 0..5) (
+  if i % 2 == 0 then continue
+  console:printLine('Ímpar: ' i)
+)
+```
+
+## 5. Strings e Interpolação sem +
+
+Strings usam aspas simples `'...'`. Para evitar ambiguidade no lexer/parser:
+- Identificadores simples (`v1`, `result`) ficam fora das aspas, separados por espaço.
+- Expressões com operadores devem ficar entre parênteses (`(v1 + v2)`).
+- O transpilador une tudo automaticamente em uma template string JS.
+
+```trix
+console:print('Result of ' v1 ' / ' v2 ' = ' result)
+console:printLine('Double: ' (v1 * 2))
+```
+
+Compila para:
+
+```javascript
+_console.print(`Result of ${state.v1} / ${state.v2} = ${state.result}`);
+_console.printLine(`Double: ${state.v1 * 2}`);
+```
+
+## 6. Runtime Padrão: Módulo console:
+
+Chamadas de I/O seguem o padrão `modulo:acao`. O transpilador injeta um runtime JS com as seguintes funções assíncronas para terminal (Node.js / Bun):
+
+| Comando Trix | Tipo de retorno | Comportamento | Em caso de entrada inválida |
+| --- | --- | --- | --- |
+| `console:print(...)` | — | Escreve no terminal sem quebra de linha | — |
+| `console:printLine(...)` | — | Escreve no terminal com quebra de linha | — |
+| `console:read(prompt?)` | `text` | Lê uma linha como `text` (com `trim()`) | Retorna `""` se vazio |
+| `console:readNum(prompt?)` | `num` | Lê e converte para `num` (aceita `,` ou `.`) | Exibe erro e repete o prompt |
+| `console:readChar(prompt?)` | `char` | Lê uma linha e retorna o primeiro caractere | Retorna `""` se vazio |
+| `console:readBool(prompt?)` | `bool` | Lê `y/yes/s/sim/true/1` ou `n/no/nao/não/false/0` | Exibe erro e repete o prompt |
+| `console:readKey(prompt?)` | `char` | Captura uma única tecla imediatamente, sem Enter | Sem TTY, ignora `setRawMode` e lê o próximo byte |
+
+Implementação de `console:readKey` no Runtime JS:
+
+```javascript
+import { stdin, stdout } from "node:process";
+
+async function readKey(prompt = "", signal = null) {
+  if (signal?.aborted) return "";
+  if (!stdin.isTTY) {
+    const line = await _question(prompt, signal);
+    return line[0] ?? "";
+  }
+  if (prompt) stdout.write(prompt);
+  _rl.pause();
+  return new Promise((resolve) => {
+    const wasRaw = Boolean(stdin.isRaw);
+    stdin.setRawMode(true);
+    stdin.resume();
+
+    const cleanup = () => {
+      stdin.off("data", onData);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      stdin.setRawMode(wasRaw);
+      _rl.resume();
+    };
+    const onAbort = () => {
+      cleanup();
+      resolve("");
+    };
+    const onData = (buf) => {
+      cleanup();
+      const key = buf.toString("utf8");
+      if (key === "\u0003") {
+        // Ctrl+C encerra o processo normalmente
+        process.exit(0);
+      }
+      resolve(key);
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    stdin.on("data", onData);
+  });
+}
+```
+
+## 7. Exemplo Completo (calc.txr)
+
+```trix
+vars(
+  num: v1, v2, result
+  char: key
+  bool: hasError
+)
+
+main(
+  let (v1 / v2 = result)
+
+  attribute:v1 = console:readNum('Value 1: ')
+  attribute:v2 = console:readNum('Value 2: ')
+
+  if v1 or v2 == 0 then
+    attribute:hasError = true | console:printLine('Error: values cannot be 0.')
+  else
+    console:printLine('Result of ' v1 ' / ' v2 ' = ' result)
+  end
+
+  if hasError == true then kill:main()
+
+  console:printLine('Press any key to exit...')
+  attribute:key = console:readKey()
+  console:printLine('You pressed: ' key)
+)
+
+load:main()
+```
+
+## 8. Convenções para o Compilador (`v0.3`)
+
+- **Palavras reservadas (25):** `vars`, `num`, `text`, `char`, `bool`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `fn`, `return`, `load`, `kill`, `true`, `false`.
+- **Operadores especiais:** `..` (intervalo) e `->` (tipo de retorno de `fn`).
+- **Ordem de fases:** `Lexer -> Parser (AST) -> Semantic/Type, Purity, Definite-Return & Cycle Check -> JS Codegen`.
+- **Fora de escopo na v0.3 (planejado para versões futuras):** arrays/objetos, tratamento de exceções customizado e módulos/importações externas.

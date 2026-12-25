@@ -1,0 +1,42 @@
+<> Demonstração completa da Trix v0.3: fn pura/recursiva, fn em let e kill: com AbortController
+
+fn answer() -> num (
+  return 42
+)
+
+fn add(num: a, num: b) -> num (
+  return a + b
+)
+
+fn factorial(num: n) -> num (
+  if n <= 1 then return 1
+  return n * factorial(n - 1)
+)
+
+vars(
+  num: v1, v2, sum
+)
+
+stopper(
+  console:printLine('stopper: aborting worker')
+  kill:worker()
+)
+
+worker(
+  for (i in 1..6) (
+    console:printLine('worker step ' i)
+    if i == 2 then load:stopper()
+  )
+  console:printLine('worker finished (unreachable)')
+)
+
+main(
+  let (add(v1, v2) = sum)
+  attribute:v1 = 10
+  attribute:v2 = 5
+  console:printLine('answer=' (answer()) ', sum=' sum ', 5!=' (factorial(5)))
+  load:worker()
+  console:printLine('main done')
+)
+
+load:main()

@@ -1,0 +1,39 @@
+<> Demonstração completa da Trix v0.2
+vars(
+  num: total, doubled, step
+  bool: done
+)
+
+reportOdds(text: label, num: limit)(
+  vars(
+    num: localCount
+  )
+  console:printLine('--- ' label ' (0..' limit ') ---')
+  for (i in 0..limit) (
+    if i % 2 == 0 then continue
+    attribute:localCount = localCount + 1
+    attribute:total = total + i
+    console:printLine(label ' odd #' localCount ': ' i)
+  )
+  console:printLine(label ' localCount=' localCount ', global total=' total)
+)
+
+main(
+  let (total * 2 = doubled)
+
+  load:reportOdds('First', 6)
+  load:reportOdds('Second', 4)
+
+  console:printLine('--- while + not + break ---')
+  while (not done) (
+    attribute:step = step + 1
+    console:printLine('step=' step)
+    if step == 3 then
+      attribute:done = true | break
+    end
+  )
+
+  console:printLine('Final total=' total ', doubled=' doubled)
+)
+
+load:main()

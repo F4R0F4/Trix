@@ -1,0 +1,661 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // Palavras reservadas (SPEC §8)
+    Vars,
+    Num,
+    Text,
+    Char,
+    Bool,
+    Let,
+    Attribute,
+    If,
+    Then,
+    Else,
+    End,
+    Or,
+    And,
+    Not,
+    While,
+    For,
+    In,
+    Break,
+    Continue,
+    Fn,
+    Return,
+    Load,
+    Kill,
+    True,
+    False,
+
+    // Identificadores e literais
+    Ident(String),
+    Number(f64),
+    StringLit(String), // 'texto'
+
+    // Delimitadores e pontuação
+    LParen, // (
+    RParen, // )
+    Colon,  // :
+    Comma,  // ,
+    Pipe,   // |
+
+    // Operadores
+    Assign, // =
+    EqEq,   // ==
+    NotEq,  // !=
+    Lt,     // <
+    LtEq,   // <=
+    Gt,     // >
+    GtEq,   // >=
+    Plus,   // +
+    Minus,  // -
+    Star,    // *
+    Slash,   // /
+    Percent, // %
+    DotDot,  // ..
+    Arrow,   // ->
+
+    // Controle
+    Newline,
+    Eof,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LexError {
+    pub message: String,
+    pub span: Span,
+    pub line: usize,
+    pub col: usize,
+}
+
+pub struct Lexer<'a> {
+    source: &'a str,
+    pos: usize, // offset em bytes UTF-8
+    line: usize,
+    col: usize, // coluna visual (em caracteres)
+}
+
+impl<'a> Lexer<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            pos: 0,
+            line: 1,
+            col: 1,
+        }
+    }
+
+    pub fn tokenize(&mut self) -> Result<Vec<Token>, LexError> {
+        let mut tokens = Vec::new();
+
+        while let Some(ch) = self.peek() {
+            let start = self.pos;
+            let line = self.line;
+            let col = self.col;
+
+            match ch {
+                // Espaços e tabs (ignora)
+                ' ' | '\t' | '\r' => {
+                    self.advance();
+                }
+
+                // Quebra de linha
+                '\n' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Newline, start, line, col));
+                }
+
+                // Comentário <> até o fim da linha (ou operador < / <=)
+                '<' => {
+                    if self.peek_next() == Some('>') {
+                        self.advance(); // '<'
+                        self.advance(); // '>'
+                        while let Some(c) = self.peek() {
+                            if c == '\n' {
+                                // Não consome o '\n' aqui: o próximo ciclo do loop
+                                // registra Newline com line/col exatos.
+                                break;
+                            }
+                            self.advance();
+                        }
+                    } else if self.peek_next() == Some('=') {
+                        self.advance();
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::LtEq, start, line, col));
+                    } else {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::Lt, start, line, col));
+                    }
+                }
+
+                // Operadores > e >=
+                '>' => {
+                    self.advance();
+                    if self.peek() == Some('=') {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::GtEq, start, line, col));
+                    } else {
+                        tokens.push(self.make_token(TokenKind::Gt, start, line, col));
+                    }
+                }
+
+                // = e ==
+                '=' => {
+                    self.advance();
+                    if self.peek() == Some('=') {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::EqEq, start, line, col));
+                    } else {
+                        tokens.push(self.make_token(TokenKind::Assign, start, line, col));
+                    }
+                }
+
+                // !=
+                '!' => {
+                    self.advance();
+                    if self.peek() == Some('=') {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::NotEq, start, line, col));
+                    } else {
+                        return Err(LexError {
+                            message: "Caractere inesperado '!' (esperado '!=')".to_string(),
+                            span: Span {
+                                start,
+                                end: self.pos,
+                            },
+                            line,
+                            col,
+                        });
+                    }
+                }
+
+                // Delimitadores e aritmética
+                '(' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::LParen, start, line, col));
+                }
+                ')' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::RParen, start, line, col));
+                }
+                ':' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Colon, start, line, col));
+                }
+                ',' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Comma, start, line, col));
+                }
+                '|' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Pipe, start, line, col));
+                }
+                '+' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Plus, start, line, col));
+                }
+                '-' => {
+                    self.advance();
+                    if self.peek() == Some('>') {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::Arrow, start, line, col));
+                    } else {
+                        tokens.push(self.make_token(TokenKind::Minus, start, line, col));
+                    }
+                }
+                '*' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Star, start, line, col));
+                }
+                '/' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Slash, start, line, col));
+                }
+                '%' => {
+                    self.advance();
+                    tokens.push(self.make_token(TokenKind::Percent, start, line, col));
+                }
+                '.' => {
+                    self.advance();
+                    if self.peek() == Some('.') {
+                        self.advance();
+                        tokens.push(self.make_token(TokenKind::DotDot, start, line, col));
+                    } else {
+                        return Err(LexError {
+                            message: "Caractere inesperado '.' (esperado '..')".to_string(),
+                            span: Span {
+                                start,
+                                end: self.pos,
+                            },
+                            line,
+                            col,
+                        });
+                    }
+                }
+
+                // Strings com aspas simples '...'
+                '\'' => {
+                    let s = self.read_string(start, line, col)?;
+                    tokens.push(self.make_token(TokenKind::StringLit(s), start, line, col));
+                }
+
+                // Números (IEEE 754 f64, compatível com JS)
+                c if c.is_ascii_digit() => {
+                    let num = self.read_number(start, line, col)?;
+                    tokens.push(self.make_token(TokenKind::Number(num), start, line, col));
+                }
+
+                // Identificadores Unicode + palavras reservadas em ASCII
+                c if c.is_alphabetic() || c == '_' => {
+                    let ident = self.read_ident();
+                    let kind = match ident.as_str() {
+                        "vars" => TokenKind::Vars,
+                        "num" => TokenKind::Num,
+                        "text" => TokenKind::Text,
+                        "char" => TokenKind::Char,
+                        "bool" => TokenKind::Bool,
+                        "let" => TokenKind::Let,
+                        "attribute" => TokenKind::Attribute,
+                        "if" => TokenKind::If,
+                        "then" => TokenKind::Then,
+                        "else" => TokenKind::Else,
+                        "end" => TokenKind::End,
+                        "or" => TokenKind::Or,
+                        "and" => TokenKind::And,
+                        "not" => TokenKind::Not,
+                        "while" => TokenKind::While,
+                        "for" => TokenKind::For,
+                        "in" => TokenKind::In,
+                        "break" => TokenKind::Break,
+                        "continue" => TokenKind::Continue,
+                        "fn" => TokenKind::Fn,
+                        "return" => TokenKind::Return,
+                        "load" => TokenKind::Load,
+                        "kill" => TokenKind::Kill,
+                        "true" => TokenKind::True,
+                        "false" => TokenKind::False,
+                        _ => TokenKind::Ident(ident),
+                    };
+                    tokens.push(self.make_token(kind, start, line, col));
+                }
+
+                other => {
+                    self.advance();
+                    return Err(LexError {
+                        message: format!("Caractere inválido: '{other}'"),
+                        span: Span {
+                            start,
+                            end: self.pos,
+                        },
+                        line,
+                        col,
+                    });
+                }
+            }
+        }
+
+        tokens.push(Token {
+            kind: TokenKind::Eof,
+            span: Span {
+                start: self.pos,
+                end: self.pos,
+            },
+            line: self.line,
+            col: self.col,
+        });
+
+        Ok(tokens)
+    }
+
+    fn make_token(&self, kind: TokenKind, start: usize, line: usize, col: usize) -> Token {
+        Token {
+            kind,
+            span: Span {
+                start,
+                end: self.pos,
+            },
+            line,
+            col,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.source[self.pos..].chars().next()
+    }
+
+    fn peek_next(&self) -> Option<char> {
+        let mut iter = self.source[self.pos..].chars();
+        iter.next()?;
+        iter.next()
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += ch.len_utf8();
+        if ch == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(ch)
+    }
+
+    fn read_string(
+        &mut self,
+        start: usize,
+        start_line: usize,
+        start_col: usize,
+    ) -> Result<String, LexError> {
+        self.advance(); // consome '\'' de abertura
+        let mut out = String::new();
+
+        while let Some(ch) = self.peek() {
+            if ch == '\n' {
+                return Err(LexError {
+                    message: "Quebra de linha literal não permitida em string (use '\\n')"
+                        .to_string(),
+                    span: Span {
+                        start,
+                        end: self.pos,
+                    },
+                    line: self.line,
+                    col: self.col,
+                });
+            }
+
+            let esc_start = self.pos;
+            let esc_line = self.line;
+            let esc_col = self.col;
+            self.advance();
+
+            match ch {
+                '\'' => return Ok(out),
+                '\\' => match self.advance() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('\'') => out.push('\''),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        return Err(LexError {
+                            message: format!("Escape desconhecido: '\\{other}'"),
+                            span: Span {
+                                start: esc_start,
+                                end: self.pos,
+                            },
+                            line: esc_line,
+                            col: esc_col,
+                        });
+                    }
+                    None => {
+                        return Err(LexError {
+                            message: "Escape incompleto no fim da string".to_string(),
+                            span: Span {
+                                start: esc_start,
+                                end: self.pos,
+                            },
+                            line: esc_line,
+                            col: esc_col,
+                        });
+                    }
+                },
+                other => out.push(other),
+            }
+        }
+
+        Err(LexError {
+            message: format!(
+                "String não fechada (aberta em {}:{}, EOF em {}:{})",
+                start_line, start_col, self.line, self.col
+            ),
+            span: Span {
+                start,
+                end: self.pos,
+            },
+            line: start_line,
+            col: start_col,
+        })
+    }
+
+    fn read_number(
+        &mut self,
+        start: usize,
+        start_line: usize,
+        start_col: usize,
+    ) -> Result<f64, LexError> {
+        let mut seen_dot = false;
+
+        while let Some(ch) = self.peek() {
+            if ch.is_ascii_digit() {
+                self.advance();
+            } else if ch == '.' && !seen_dot {
+                // Para antes de '..' para tokenizar intervalos como `0..10`
+                if self.peek_next() == Some('.') {
+                    break;
+                }
+                // Rejeita formato incompleto tipo "12."
+                if !matches!(self.peek_next(), Some(d) if d.is_ascii_digit()) {
+                    self.advance();
+                    return Err(LexError {
+                        message: "Número decimal incompleto (esperado dígito após '.')"
+                            .to_string(),
+                        span: Span {
+                            start,
+                            end: self.pos,
+                        },
+                        line: start_line,
+                        col: start_col,
+                    });
+                }
+                seen_dot = true;
+                self.advance();
+            } else if ch == '.' && seen_dot {
+                // Para antes de '..' para tokenizar intervalos como `0.5..10.5`
+                if self.peek_next() == Some('.') {
+                    break;
+                }
+                // Rejeita múltiplos pontos decimais tipo "12.34.56"
+                self.advance();
+                return Err(LexError {
+                    message: "Número inválido: múltiplos pontos decimais".to_string(),
+                    span: Span {
+                        start,
+                        end: self.pos,
+                    },
+                    line: start_line,
+                    col: start_col,
+                });
+            } else {
+                break;
+            }
+        }
+
+        let raw = &self.source[start..self.pos];
+        raw.parse::<f64>().map_err(|_| LexError {
+            message: format!("Número inválido: '{raw}'"),
+            span: Span {
+                start,
+                end: self.pos,
+            },
+            line: start_line,
+            col: start_col,
+        })
+    }
+
+    fn read_ident(&mut self) -> String {
+        let mut out = String::new();
+        while let Some(ch) = self.peek() {
+            if ch.is_alphanumeric() || ch == '_' {
+                out.push(ch);
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(src: &str) -> Vec<TokenKind> {
+        Lexer::new(src)
+            .tokenize()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect()
+    }
+
+    #[test]
+    fn keywords_and_operators() {
+        assert_eq!(
+            kinds("vars attribute == != <= >= 10.5 'Hello'"),
+            vec![
+                TokenKind::Vars,
+                TokenKind::Attribute,
+                TokenKind::EqEq,
+                TokenKind::NotEq,
+                TokenKind::LtEq,
+                TokenKind::GtEq,
+                TokenKind::Number(10.5),
+                TokenKind::StringLit("Hello".into()),
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_preserves_newline_col() {
+        let tokens = Lexer::new("<> hi\nx").tokenize().unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Newline);
+        assert_eq!(tokens[0].line, 1);
+        assert_eq!(tokens[0].col, 6);
+    }
+
+    #[test]
+    fn unicode_ident_works() {
+        assert_eq!(
+            kinds("usuário"),
+            vec![TokenKind::Ident("usuário".into()), TokenKind::Eof]
+        );
+    }
+
+    #[test]
+    fn errors_on_bad_input() {
+        assert!(Lexer::new("@").tokenize().is_err());
+        assert!(Lexer::new("'Hello").tokenize().is_err());
+        assert!(Lexer::new("'Hello\\q'").tokenize().is_err());
+        assert!(Lexer::new("'Hello\nWorld'").tokenize().is_err());
+    }
+
+    #[test]
+    fn test_span_in_bytes_with_unicode() {
+        let src = "usuário x";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        // "usuário" tem 7 chars mas 8 bytes em UTF-8
+        assert_eq!(&src[tokens[0].span.start..tokens[0].span.end], "usuário");
+        assert_eq!(tokens[0].span.end, 8);
+        assert_eq!(&src[tokens[1].span.start..tokens[1].span.end], "x");
+    }
+
+    #[test]
+    fn test_invalid_numbers() {
+        assert!(Lexer::new("12.34.56").tokenize().is_err());
+        assert!(Lexer::new("12.").tokenize().is_err());
+    }
+
+    #[test]
+    fn test_line_and_column_multiline() {
+        let src = "<> ok\nvars(\n  num: x\n)";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let num_tok = tokens.iter().find(|t| t.kind == TokenKind::Num).unwrap();
+        assert_eq!(num_tok.line, 3);
+        assert_eq!(num_tok.col, 3);
+    }
+
+    #[test]
+    fn not_and_percent_tokens() {
+        assert_eq!(
+            kinds("not flag 10 % 3"),
+            vec![
+                TokenKind::Not,
+                TokenKind::Ident("flag".into()),
+                TokenKind::Number(10.0),
+                TokenKind::Percent,
+                TokenKind::Number(3.0),
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn loop_keywords_and_range_tokens() {
+        assert_eq!(
+            kinds("while for i in 0..10 break continue"),
+            vec![
+                TokenKind::While,
+                TokenKind::For,
+                TokenKind::Ident("i".into()),
+                TokenKind::In,
+                TokenKind::Number(0.0),
+                TokenKind::DotDot,
+                TokenKind::Number(10.0),
+                TokenKind::Break,
+                TokenKind::Continue,
+                TokenKind::Eof,
+            ]
+        );
+        assert_eq!(
+            kinds("0.5..10.5"),
+            vec![
+                TokenKind::Number(0.5),
+                TokenKind::DotDot,
+                TokenKind::Number(10.5),
+                TokenKind::Eof,
+            ]
+        );
+        assert!(Lexer::new(".").tokenize().is_err());
+    }
+
+    #[test]
+    fn fn_return_and_arrow_tokens() {
+        assert_eq!(
+            kinds("fn add(num: a) -> num ( return a - 1 )"),
+            vec![
+                TokenKind::Fn,
+                TokenKind::Ident("add".into()),
+                TokenKind::LParen,
+                TokenKind::Num,
+                TokenKind::Colon,
+                TokenKind::Ident("a".into()),
+                TokenKind::RParen,
+                TokenKind::Arrow,
+                TokenKind::Num,
+                TokenKind::LParen,
+                TokenKind::Return,
+                TokenKind::Ident("a".into()),
+                TokenKind::Minus,
+                TokenKind::Number(1.0),
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
+    }
+}

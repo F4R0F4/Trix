@@ -1,0 +1,220 @@
+use trix::codegen::javascript;
+use trix::lexer::Lexer;
+use trix::parser::parser::Parser;
+use trix::semantic;
+
+fn compile(src: &str) -> String {
+    let tokens = Lexer::new(src).tokenize().expect("lexer ok");
+    let program = Parser::new(tokens).parse_program().expect("parser ok");
+    let ctx = semantic::analyze(&program).expect("semantic ok");
+    javascript::generate(&program, &ctx)
+}
+
+#[test]
+fn generates_expected_js_for_calc_example() {
+    let js = compile(include_str!("../examples/calc.txr"));
+    assert!(js.contains("const _console = {"));
+    assert!(js.contains("const state = {"));
+    assert!(js.contains("get result() { return (state.v1 / state.v2); }"));
+    assert!(js.contains("const _active = new Map();"));
+    assert!(js.contains("async function _block_main()"));
+    assert!(js.contains("if (_active.has(\"main\")) return;"));
+    assert!(js.contains("if ((state.v1 === 0) || (state.v2 === 0))"));
+    assert!(js.contains("_active.get(\"main\")?.abort(); _active.delete(\"main\"); return;"));
+    assert!(js.contains("`Result of ${state.v1} / ${state.v2} = ${state.result}`"));
+    assert!(js.contains("`You pressed: ${state.key}`"));
+    assert!(js.contains("_rl.resume();"));
+    assert!(js.contains("await _entry();"));
+}
+
+#[test]
+fn generates_unary_pipe_and_chained_getters() {
+    let src = r#"
+vars(
+  num: v1, v2, result, doubled
+)
+helper(
+  console:printLine('ok')
+)
+main(
+  let (v1 / v2 = result)
+  let (result * 2 = doubled)
+  attribute:v1 = -10
+  load:helper() | kill:main()
+)
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("state.v1 = (-10);"));
+    assert!(js.contains("get result() { return (state.v1 / state.v2); }"));
+    assert!(js.contains("get doubled() { return (state.result * 2); }"));
+    assert!(js.contains(
+        "await _block_helper();\n    if (_ctrl.signal.aborted) return;\n    _active.get(\"main\")?.abort(); _active.delete(\"main\"); return;"
+    ));
+}
+
+#[test]
+fn escapes_template_and_double_quoted_strings() {
+    let src = r#"
+vars(
+  text: msg
+)
+main(
+  attribute:msg = 'line1\n\t\'quoted\' \\end'
+  console:printLine('val: ' msg)
+)
+"#;
+    let js = compile(src);
+    assert!(js.contains("state.msg = \"line1\\n\\t'quoted' \\\\end\";"));
+    assert!(js.contains("await _console.printLine(`val: ${state.msg}`);"));
+}
+
+#[test]
+fn generates_not_and_mod_expressions() {
+    let src = r#"
+vars(
+  num: a, b, r
+  bool: flag, x, y
+)
+main(
+  attribute:x = not flag
+  attribute:y = not not flag
+  attribute:r = a % b
+)
+"#;
+    let js = compile(src);
+    assert!(js.contains("state.x = (!state.flag);"));
+    assert!(js.contains("state.y = (!(!state.flag));"));
+    assert!(js.contains("state.r = (state.a % state.b);"));
+}
+
+#[test]
+fn generates_while_for_break_continue() {
+    let src = r#"
+vars(
+  num: n, acc
+)
+main(
+  while (n < 5) (
+    attribute:n = n + 1
+    if n == 2 then continue
+    if n == 4 then break
+  )
+  for (i in 0..3) (
+    attribute:acc = acc + i
+  )
+)
+"#;
+    let js = compile(src);
+    assert!(js.contains("while ((state.n < 5)) {"));
+    assert!(js.contains("continue;"));
+    assert!(js.contains("break;"));
+    assert!(js.contains("const _end_0 = 3;"));
+    assert!(js.contains("for (let _local_i = 0; _local_i < _end_0; _local_i++) {"));
+    assert!(js.contains("state.acc = (state.acc + _local_i);"));
+}
+
+#[test]
+fn generates_block_params_local_vars_and_load_args() {
+    let src = r#"
+vars(
+  num: total
+)
+greet(text: name, num: times)(
+  vars(
+    num: count
+  )
+  attribute:count = count + times
+  attribute:total = total + count
+  console:printLine(name ': ' count)
+)
+main(
+  load:greet('Arthur', 3)
+)
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("async function _block_greet(_local_name, _local_times) {"));
+    assert!(js.contains("let _local_count = 0;"));
+    assert!(js.contains("_local_count = (_local_count + _local_times);"));
+    assert!(js.contains("state.total = (state.total + _local_count);"));
+    assert!(js.contains("await _block_greet(\"Arthur\", 3);"));
+}
+
+#[test]
+fn generates_sync_pure_fn_and_let_call() {
+    let src = r#"
+fn answer() -> num (
+  return 42
+)
+
+fn add(num: a, num: b) -> num (
+  return a + b
+)
+
+vars(
+  num: v1, v2, sum, ans
+)
+
+main(
+  let (add(v1, v2) = sum)
+  attribute:ans = answer()
+  console:printLine('sum=' sum ', ans=' ans)
+)
+
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("function _fn_answer() {"));
+    assert!(js.contains("function _fn_add(_local_a, _local_b) {"));
+    assert!(!js.contains("async function _fn_"));
+    assert!(js.contains("return (_local_a + _local_b);"));
+    assert!(js.contains("get sum() { return _fn_add(state.v1, state.v2); }"));
+    assert!(js.contains("state.ans = _fn_answer();"));
+}
+
+#[test]
+fn generates_abort_controller_for_kill() {
+    let src = r#"
+vars(
+  text: line
+)
+
+stopper(
+  kill:worker()
+)
+
+worker(
+  while (true) (
+    attribute:line = console:read('Prompt: ')
+    load:stopper()
+  )
+)
+
+load:worker()
+"#;
+    let js = compile(src);
+    assert!(js.contains("const _active = new Map();"));
+    assert!(js.contains("const _ctrl = new AbortController();"));
+    assert!(js.contains("_active.set(\"worker\", _ctrl);"));
+    assert!(js.contains("if (_active.get(\"worker\") === _ctrl) _active.delete(\"worker\");"));
+    assert!(js.contains("_active.get(\"worker\")?.abort(); _active.delete(\"worker\");"));
+    assert!(js.contains("if (_ctrl.signal.aborted) return;"));
+    assert!(js.contains("_console.read(\"Prompt: \", _ctrl.signal)"));
+}
+
+#[test]
+fn generates_abort_check_after_async_if_condition() {
+    let src = r#"
+main(
+  if console:readBool('Continuar? ') then
+    console:printLine('ok')
+  end
+)
+load:main()
+"#;
+    let js = compile(src);
+    assert!(js.contains("const _cond_0 = (await _console.readBool(\"Continuar? \", _ctrl.signal));"));
+    assert!(js.contains("if (_ctrl.signal.aborted) return;"));
+    assert!(js.contains("if (_cond_0) {"));
+}
