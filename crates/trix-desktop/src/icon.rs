@@ -13,9 +13,10 @@ pub fn window_icon() -> Option<Icon> {
 }
 
 /// Conteúdo do arquivo `.desktop` usado pelo compositor Wayland/Linux para associar o ícone.
-pub fn desktop_entry_contents() -> String {
+pub fn desktop_entry_contents(icon_path: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Trix Desktop\nIcon={APP_ID}\nStartupWMClass={APP_ID}\nNoDisplay=true\n"
+        "[Desktop Entry]\nType=Application\nName=Trix Desktop\nExec={APP_ID}\nIcon={}\nStartupWMClass={APP_ID}\nNoDisplay=true\n",
+        icon_path.display()
     )
 }
 
@@ -30,8 +31,11 @@ pub fn resolve_xdg_data_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
 }
 
-/// Garante que o ícone PNG e o arquivo `.desktop` existam dentro de `xdg_data_home`.
-pub fn ensure_linux_desktop_integration_in(xdg_data_home: &Path) -> Result<(), String> {
+/// Garante que o ícone PNG e o arquivo `.desktop` estejam atualizados dentro de `xdg_data_home`.
+/// Retorna `Ok(true)` se algum arquivo foi criado ou atualizado.
+pub fn ensure_linux_desktop_integration_in(xdg_data_home: &Path) -> Result<bool, String> {
+    let mut changed = false;
+
     let icon_path = xdg_data_home
         .join("icons")
         .join("hicolor")
@@ -39,37 +43,69 @@ pub fn ensure_linux_desktop_integration_in(xdg_data_home: &Path) -> Result<(), S
         .join("apps")
         .join(format!("{APP_ID}.png"));
 
-    if !icon_path.exists() {
+    let needs_icon = fs::read(&icon_path).map(|b| b != ICON_PNG).unwrap_or(true);
+    if needs_icon {
         if let Some(parent) = icon_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Falha ao criar '{}': {e}", parent.display()))?;
         }
         fs::write(&icon_path, ICON_PNG)
             .map_err(|e| format!("Falha ao gravar ícone '{}': {e}", icon_path.display()))?;
+        changed = true;
     }
 
     let desktop_path = xdg_data_home
         .join("applications")
         .join(format!("{APP_ID}.desktop"));
+    let expected_desktop = desktop_entry_contents(&icon_path);
 
-    if !desktop_path.exists() {
+    let needs_desktop = fs::read_to_string(&desktop_path)
+        .map(|s| s != expected_desktop)
+        .unwrap_or(true);
+    if needs_desktop {
         if let Some(parent) = desktop_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Falha ao criar '{}': {e}", parent.display()))?;
         }
-        fs::write(&desktop_path, desktop_entry_contents())
+        fs::write(&desktop_path, expected_desktop)
             .map_err(|e| format!("Falha ao gravar '{}': {e}", desktop_path.display()))?;
+        changed = true;
     }
 
-    Ok(())
+    Ok(changed)
 }
 
-/// No Linux, registra automaticamente o ícone e o `.desktop` (idempotente).
+/// No Linux, registra/atualiza automaticamente o ícone e o `.desktop` (idempotente)
+/// e atualiza caches de ícones/desktop (GTK/KDE Plasma) quando houver mudança.
 #[cfg(target_os = "linux")]
 pub fn ensure_linux_desktop_integration() {
+    use std::process::{Command, Stdio};
+
     if let Some(data_home) = resolve_xdg_data_home() {
-        if let Err(err) = ensure_linux_desktop_integration_in(&data_home) {
-            eprintln!("trix-desktop: aviso ao registrar ícone Wayland: {err}");
+        match ensure_linux_desktop_integration_in(&data_home) {
+            Ok(true) => {
+                let apps_dir = data_home.join("applications");
+                let hicolor_dir = data_home.join("icons").join("hicolor");
+                let _ = Command::new("update-desktop-database")
+                    .arg(&apps_dir)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = Command::new("gtk-update-icon-cache")
+                    .args(["-f", "-t"])
+                    .arg(&hicolor_dir)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = Command::new("kbuildsycoca6")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!("trix-desktop: aviso ao registrar ícone Wayland: {err}");
+            }
         }
     }
 }
@@ -112,7 +148,9 @@ mod tests {
     #[test]
     fn linux_desktop_integration_writes_icon_and_desktop_entry() {
         let tmp = make_temp_dir("trix_desktop_icon_test");
-        ensure_linux_desktop_integration_in(&tmp).expect("first write should succeed");
+        let changed =
+            ensure_linux_desktop_integration_in(&tmp).expect("first write should succeed");
+        assert!(changed);
 
         let icon_path = tmp
             .join("icons")
@@ -128,14 +166,23 @@ mod tests {
         assert!(desktop.contains("[Desktop Entry]"));
         assert!(desktop.contains("Type=Application"));
         assert!(desktop.contains("Name=Trix Desktop"));
-        assert!(desktop.contains("Icon=trix-desktop"));
+        assert!(desktop.contains("Exec=trix-desktop"));
+        assert!(desktop.contains(&format!("Icon={}", icon_path.display())));
         assert!(desktop.contains("StartupWMClass=trix-desktop"));
         assert!(desktop.contains("NoDisplay=true"));
 
-        // Segunda chamada deve ser idempotente e não sobrescrever arquivo existente.
-        fs::write(&desktop_path, "custom").unwrap();
-        ensure_linux_desktop_integration_in(&tmp).expect("second call should succeed");
-        assert_eq!(fs::read_to_string(&desktop_path).unwrap(), "custom");
+        // Segunda chamada deve ser idempotente e não alterar nada.
+        let changed_again =
+            ensure_linux_desktop_integration_in(&tmp).expect("second call should succeed");
+        assert!(!changed_again);
+
+        // Um .desktop legado (ex.: sem Exec= ou com Icon=trix-desktop relativo) é atualizado.
+        fs::write(&desktop_path, "[Desktop Entry]\nIcon=trix-desktop\n").unwrap();
+        let upgraded = ensure_linux_desktop_integration_in(&tmp).expect("upgrade should succeed");
+        assert!(upgraded);
+        assert!(fs::read_to_string(&desktop_path)
+            .unwrap()
+            .contains(&format!("Icon={}", icon_path.display())));
 
         let _ = fs::remove_dir_all(&tmp);
     }
