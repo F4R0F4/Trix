@@ -126,16 +126,33 @@ fn compile_file(input_path: &str, output_path: &str, target: Target, enable_sour
         }
     }
 
-    let (wasm_bytes_base64, wasm_functions) = match artifact {
+    let (
+        wasm_bytes_base64,
+        wasm_functions,
+        wasm_needs_oob_import,
+        wasm_bridge_preamble,
+        wasm_fn_wrappers,
+    ) = match artifact {
         Some(art) => {
             let wasm_path = wasm_output_path(output_path);
             fs::write(&wasm_path, &art.bytes).unwrap_or_else(|e| {
                 eprintln!("Erro ao escrever '{}': {e}", wasm_path.display());
                 std::process::exit(1);
             });
-            (Some(art.base64), Some(art.functions))
+            let wrappers = if art.fn_wrappers.is_empty() {
+                None
+            } else {
+                Some(art.fn_wrappers)
+            };
+            (
+                Some(art.base64),
+                Some(art.functions),
+                art.needs_oob_import,
+                art.bridge_preamble,
+                wrappers,
+            )
         }
-        None => (None, None),
+        None => (None, None, false, None, None),
     };
 
     let options = codegen::javascript::CodegenOptions {
@@ -152,6 +169,9 @@ fn compile_file(input_path: &str, output_path: &str, target: Target, enable_sour
         loader_source_map: Some(&source_map),
         wasm_bytes_base64,
         wasm_functions,
+        wasm_needs_oob_import,
+        wasm_bridge_preamble,
+        wasm_fn_wrappers,
     };
 
     let generated = codegen::javascript::generate_with_options(&program, &ctx, target, &options);

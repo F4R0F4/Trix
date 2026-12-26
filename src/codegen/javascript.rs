@@ -19,6 +19,9 @@ pub struct CodegenOptions<'a> {
     pub loader_source_map: Option<&'a crate::loader::SourceMap>,
     pub wasm_bytes_base64: Option<String>,
     pub wasm_functions: Option<HashMap<String, bool>>,
+    pub wasm_needs_oob_import: bool,
+    pub wasm_bridge_preamble: Option<String>,
+    pub wasm_fn_wrappers: Option<std::collections::HashMap<String, String>>,
 }
 
 pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
@@ -44,7 +47,8 @@ pub fn generate_with_options<'a>(
         .as_deref()
         .filter(|s| !s.is_empty());
     let active_wasm_fns = wasm_b64.and(options.wasm_functions.as_ref());
-    let usage = RuntimeUsage::scan(program, active_wasm_fns);
+    let active_wasm_wrappers = wasm_b64.and(options.wasm_fn_wrappers.as_ref());
+    let usage = RuntimeUsage::scan(program, active_wasm_fns, active_wasm_wrappers);
     let generated_file = options
         .generated_file
         .clone()
@@ -99,9 +103,29 @@ pub fn generate_with_options<'a>(
         writer.push_str(&format!(
             "const _wasmBytes = Uint8Array.from(atob(\"{escaped_b64}\"), (c) => c.charCodeAt(0));\n"
         ));
-        writer.push_str(
-            "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes)).instance.exports;\n\n",
-        );
+        if options.wasm_needs_oob_import {
+            writer.push_str(
+                "const _wasmImports = { env: { oob() { throw new RangeError(\"List index out of bounds\"); } } };\n",
+            );
+            writer.push_str(
+                "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes, _wasmImports)).instance.exports;\n\n",
+            );
+        } else {
+            writer.push_str(
+                "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes)).instance.exports;\n\n",
+            );
+        }
+        if let Some(preamble) = options
+            .wasm_bridge_preamble
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            for line in preamble.lines() {
+                writer.push_str(line);
+                writer.push_str("\n");
+            }
+            writer.push_str("\n");
+        }
     }
 
     if !runtime_helpers.is_empty() {
@@ -181,6 +205,15 @@ pub fn generate_with_options<'a>(
     // Declaração das funções puras síncronas (`fn`)
     for item in &program.items {
         if let TopLevelItem::FnDef(f) = item {
+            if let Some(wrapper) = active_wasm_wrappers.and_then(|ww| ww.get(&f.name)) {
+                writer.mark(f.span);
+                for line in wrapper.lines() {
+                    writer.push_str(line);
+                    writer.push_str("\n");
+                }
+                writer.push_str("\n");
+                continue;
+            }
             if let Some(&returns_bool) = active_wasm_fns.and_then(|wf| wf.get(&f.name)) {
                 writer.mark(f.span);
                 if returns_bool {
@@ -592,7 +625,11 @@ struct RuntimeUsage {
 }
 
 impl RuntimeUsage {
-    fn scan(program: &Program, wasm_functions: Option<&HashMap<String, bool>>) -> Self {
+    fn scan(
+        program: &Program,
+        wasm_functions: Option<&HashMap<String, bool>>,
+        wasm_fn_wrappers: Option<&HashMap<String, String>>,
+    ) -> Self {
         let mut usage = Self::default();
         for item in &program.items {
             match item {
@@ -608,7 +645,9 @@ impl RuntimeUsage {
                     }
                 }
                 TopLevelItem::FnDef(f) => {
-                    if wasm_functions.is_some_and(|wf| wf.contains_key(&f.name)) {
+                    let is_wasm_fn = wasm_functions.is_some_and(|wf| wf.contains_key(&f.name))
+                        || wasm_fn_wrappers.is_some_and(|ww| ww.contains_key(&f.name));
+                    if is_wasm_fn {
                         continue;
                     }
                     for param in &f.params {
@@ -2689,6 +2728,7 @@ load:main()
             loader_source_map: Some(&sm),
             wasm_bytes_base64: Some("AGFzbQEAAAA=".to_string()),
             wasm_functions: Some(wasm_fns),
+            ..Default::default()
         };
         let generated = generate_with_options(&program, &ctx, crate::Target::Web, &opts);
         let code = &generated.code;
@@ -2734,5 +2774,195 @@ load:main()
             gen_line_of("_local_r = _fn_add(2, 3);"),
             src_line_of("attribute:r = add(2, 3)")
         )));
+    }
+
+    #[test]
+    fn wasm_oob_import_bridge_preamble_and_wrappers_emit_cleanly_with_exact_sourcemap() {
+        let src = "\
+fn sumList(list<num>: xs) -> num (
+  vars(num: acc)
+  attribute:acc = 0
+  for (x in xs) (
+    attribute:acc = acc + x
+  )
+  return acc
+)
+fn scale(num: x) -> num (
+  return x * 2
+)
+fn wrappedOnly(num: x) -> num (
+  vars(list<num>: tmp)
+  attribute:tmp = [x]
+  attribute:tmp[0] = x + 1
+  return tmp[0]
+)
+main(
+  vars(num: r)
+  attribute:r = scale(3) + wrappedOnly(4)
+)
+load:main()
+";
+        let (program, ctx, sm) = compile_src(src);
+
+        let preamble = "\
+let _wasmDepth = 0;
+function _wasmWriteList(arr) {
+  return _wasmExports.__trix_list_new(arr.length);
+}
+function _wasmReadList(ptr) {
+  return [];
+}"
+        .to_string();
+
+        let sum_wrapper = "\
+const _fn_sumList = (xs) => {
+  _wasmDepth++;
+  try {
+    const _p0 = _wasmWriteList(xs);
+    return _wasmExports.sumList(_p0);
+  } finally {
+    if (--_wasmDepth === 0) _wasmExports.__trix_reset_heap();
+  }
+};"
+        .to_string();
+
+        let wrapped_only_wrapper = "\
+const _fn_wrappedOnly = (x) => {
+  _wasmDepth++;
+  try {
+    return _wasmExports.wrappedOnly(x);
+  } finally {
+    if (--_wasmDepth === 0) _wasmExports.__trix_reset_heap();
+  }
+};"
+        .to_string();
+
+        let mut wasm_fns = HashMap::new();
+        wasm_fns.insert("scale".to_string(), false);
+        // Mesmo presente em wasm_functions, wasm_fn_wrappers deve ter precedência
+        wasm_fns.insert("wrappedOnly".to_string(), false);
+
+        let mut wasm_wrappers = HashMap::new();
+        wasm_wrappers.insert("sumList".to_string(), sum_wrapper);
+        wasm_wrappers.insert("wrappedOnly".to_string(), wrapped_only_wrapper);
+
+        let opts = CodegenOptions {
+            source_map: true,
+            generated_file: Some("app.mjs".to_string()),
+            output_dir: Some(PathBuf::from("/proj/dist")),
+            loader_source_map: Some(&sm),
+            wasm_bytes_base64: Some("AGFzbQEAAAA=".to_string()),
+            wasm_functions: Some(wasm_fns),
+            wasm_needs_oob_import: true,
+            wasm_bridge_preamble: Some(preamble),
+            wasm_fn_wrappers: Some(wasm_wrappers),
+        };
+        let generated = generate_with_options(&program, &ctx, crate::Target::Web, &opts);
+        let code = &generated.code;
+
+        // Import OOB com RangeError e instanciação com _wasmImports
+        assert!(code.contains(
+            "const _wasmBytes = Uint8Array.from(atob(\"AGFzbQEAAAA=\"), (c) => c.charCodeAt(0));"
+        ));
+        assert!(code.contains(
+            "const _wasmImports = { env: { oob() { throw new RangeError(\"List index out of bounds\"); } } };"
+        ));
+        assert!(code.contains(
+            "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes, _wasmImports)).instance.exports;"
+        ));
+
+        // Zero Buffer.from e zero node:* em --target=web
+        assert!(!code.contains("Buffer.from"));
+        assert!(!code.contains("node:"));
+
+        // Preamble emitido logo após _wasmExports
+        let exports_pos = code.find("const _wasmExports =").unwrap();
+        let preamble_pos = code.find("let _wasmDepth = 0;").unwrap();
+        let read_list_pos = code.find("function _wasmReadList(ptr) {").unwrap();
+        let state_pos = code.find("const state = {").unwrap();
+        assert!(exports_pos < preamble_pos);
+        assert!(preamble_pos < read_list_pos);
+        assert!(read_list_pos < state_pos);
+
+        // Wrappers substituem corpos JS; scalar continua direto; export --target=web preservado
+        assert!(code.contains("const _fn_sumList = (xs) => {"));
+        assert!(!code.contains("function _fn_sumList("));
+        assert!(code.contains("const _fn_wrappedOnly = (x) => {"));
+        assert!(!code.contains("function _fn_wrappedOnly("));
+        assert!(!code.contains("const _fn_wrappedOnly = _wasmExports.wrappedOnly;"));
+        assert!(code.contains("const _fn_scale = _wasmExports.scale;"));
+        // RuntimeUsage::scan pulou corpo de wrappedOnly (que usava `attribute:tmp[0]`)
+        assert!(
+            !code.contains("const _list = {"),
+            "helper `_list` deveria ser eliminado por tree-shaking:\n{code}"
+        );
+        assert!(code.contains(
+            "export { state, _fn_scale as scale, _fn_sumList as sumList, _fn_wrappedOnly as wrappedOnly };"
+        ));
+
+        // Source Map v3 mantém linhas exatas após preamble e wrappers multilinhas
+        let map_json = generated.source_map.expect("source map esperado");
+        let mappings_key = "\"mappings\":\"";
+        let start = map_json.find(mappings_key).unwrap() + mappings_key.len();
+        let end = start + map_json[start..].find('"').unwrap();
+        let pairs = decode_vlq_first_mapping_per_line(&map_json[start..end]);
+
+        let gen_line_of = |needle: &str| {
+            code.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("linha não encontrada: {needle}\n{code}"))
+        };
+        let src_line_of = |needle: &str| {
+            src.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("linha fonte não encontrada: {needle}"))
+        };
+
+        assert!(pairs.contains(&(gen_line_of("const _fn_sumList ="), src_line_of("fn sumList("))));
+        assert!(pairs.contains(&(gen_line_of("const _fn_scale ="), src_line_of("fn scale("))));
+        assert!(pairs.contains(&(
+            gen_line_of("const _fn_wrappedOnly ="),
+            src_line_of("fn wrappedOnly(")
+        )));
+        assert!(pairs.contains(&(
+            gen_line_of("async function _block_main("),
+            src_line_of("main(")
+        )));
+        assert!(pairs.contains(&(
+            gen_line_of("_local_r = (_fn_scale(3) + _fn_wrappedOnly(4));"),
+            src_line_of("attribute:r = scale(3) + wrappedOnly(4)")
+        )));
+    }
+
+    #[test]
+    fn wasm_bridge_options_ignored_when_wasm_bytes_missing_or_empty() {
+        let src = "\
+fn f(num: x) -> num (
+  return x + 1
+)
+main(
+  vars(num: r)
+  attribute:r = f(1)
+)
+load:main()
+";
+        let (program, ctx, _) = compile_src(src);
+        let mut wrappers = HashMap::new();
+        wrappers.insert("f".to_string(), "const _fn_f = () => 999;".to_string());
+
+        for b64 in [None, Some(String::new())] {
+            let opts = CodegenOptions {
+                wasm_bytes_base64: b64,
+                wasm_needs_oob_import: true,
+                wasm_bridge_preamble: Some("let _wasmDepth = 0;".to_string()),
+                wasm_fn_wrappers: Some(wrappers.clone()),
+                ..Default::default()
+            };
+            let js = generate_with_options(&program, &ctx, crate::Target::Web, &opts).code;
+            assert!(!js.contains("_wasmImports"));
+            assert!(!js.contains("_wasmDepth"));
+            assert!(!js.contains("999"));
+            assert!(js.contains("function _fn_f("));
+        }
     }
 }

@@ -3,11 +3,18 @@
 pub const WASM_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
 
 pub const SECTION_TYPE: u8 = 1;
+pub const SECTION_IMPORT: u8 = 2;
 pub const SECTION_FUNCTION: u8 = 3;
+pub const SECTION_MEMORY: u8 = 5;
+pub const SECTION_GLOBAL: u8 = 6;
 pub const SECTION_EXPORT: u8 = 7;
 pub const SECTION_CODE: u8 = 10;
 
+pub const IMPORT_KIND_FUNC: u8 = 0x00;
+
 pub const EXPORT_KIND_FUNC: u8 = 0x00;
+pub const EXPORT_KIND_MEMORY: u8 = 0x02;
+pub const EXPORT_KIND_GLOBAL: u8 = 0x03;
 
 pub const BLOCK_VOID: u8 = 0x40;
 pub const FUNC_TYPE_TAG: u8 = 0x60;
@@ -24,10 +31,20 @@ pub mod op {
     pub const BR_IF: u8 = 0x0D;
     pub const RETURN: u8 = 0x0F;
     pub const CALL: u8 = 0x10;
+    pub const DROP: u8 = 0x1A;
 
     pub const LOCAL_GET: u8 = 0x20;
     pub const LOCAL_SET: u8 = 0x21;
     pub const LOCAL_TEE: u8 = 0x22;
+    pub const GLOBAL_GET: u8 = 0x23;
+    pub const GLOBAL_SET: u8 = 0x24;
+
+    pub const I32_LOAD: u8 = 0x28;
+    pub const F64_LOAD: u8 = 0x2B;
+    pub const I32_STORE: u8 = 0x36;
+    pub const F64_STORE: u8 = 0x39;
+    pub const MEMORY_SIZE: u8 = 0x3F;
+    pub const MEMORY_GROW: u8 = 0x40;
 
     pub const I32_CONST: u8 = 0x41;
     pub const F64_CONST: u8 = 0x44;
@@ -35,7 +52,23 @@ pub mod op {
     pub const I32_EQZ: u8 = 0x45;
     pub const I32_EQ: u8 = 0x46;
     pub const I32_NE: u8 = 0x47;
+    pub const I32_LT_S: u8 = 0x48;
+    pub const I32_LT_U: u8 = 0x49;
+    pub const I32_GT_S: u8 = 0x4A;
+    pub const I32_GT_U: u8 = 0x4B;
+    pub const I32_LE_S: u8 = 0x4C;
+    pub const I32_LE_U: u8 = 0x4D;
+    pub const I32_GE_S: u8 = 0x4E;
+    pub const I32_GE_U: u8 = 0x4F;
+
+    pub const I32_ADD: u8 = 0x6A;
+    pub const I32_SUB: u8 = 0x6B;
+    pub const I32_MUL: u8 = 0x6C;
     pub const I32_REM_U: u8 = 0x70;
+    pub const I32_AND: u8 = 0x71;
+    pub const I32_OR: u8 = 0x72;
+    pub const I32_SHL: u8 = 0x74;
+    pub const I32_SHR_U: u8 = 0x76;
 
     pub const F64_EQ: u8 = 0x61;
     pub const F64_NE: u8 = 0x62;
@@ -136,8 +169,11 @@ pub type LocalDecl = (u32, ValType);
 #[derive(Debug, Default)]
 pub struct ModuleBuilder {
     types: Vec<FuncType>,
+    imports: Vec<(String, String, u32)>,
     functions: Vec<u32>,
-    exports: Vec<(String, u32)>,
+    memories: Vec<(u32, Option<u32>)>,
+    globals: Vec<(ValType, bool, i32)>,
+    exports: Vec<(String, u8, u32)>,
     codes: Vec<(Vec<LocalDecl>, Vec<u8>)>,
 }
 
@@ -155,14 +191,52 @@ impl ModuleBuilder {
         idx
     }
 
+    /// Adds a function import before any defined functions and returns its function index.
+    pub fn add_import_func(
+        &mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        type_idx: u32,
+    ) -> u32 {
+        debug_assert!(
+            self.functions.is_empty(),
+            "function imports must be added before defined functions"
+        );
+        let idx = self.imports.len() as u32;
+        self.imports.push((module.into(), name.into(), type_idx));
+        idx
+    }
+
     pub fn add_function(&mut self, type_idx: u32) -> u32 {
-        let idx = self.functions.len() as u32;
+        let idx = (self.imports.len() + self.functions.len()) as u32;
         self.functions.push(type_idx);
         idx
     }
 
+    pub fn add_memory(&mut self, min_pages: u32, max_pages: Option<u32>) -> u32 {
+        let idx = self.memories.len() as u32;
+        self.memories.push((min_pages, max_pages));
+        idx
+    }
+
+    pub fn add_global_i32(&mut self, mutable: bool, init: i32) -> u32 {
+        let idx = self.globals.len() as u32;
+        self.globals.push((ValType::I32, mutable, init));
+        idx
+    }
+
     pub fn add_export_func(&mut self, name: impl Into<String>, func_idx: u32) {
-        self.exports.push((name.into(), func_idx));
+        self.exports.push((name.into(), EXPORT_KIND_FUNC, func_idx));
+    }
+
+    pub fn add_export_memory(&mut self, name: impl Into<String>, mem_idx: u32) {
+        self.exports
+            .push((name.into(), EXPORT_KIND_MEMORY, mem_idx));
+    }
+
+    pub fn add_export_global(&mut self, name: impl Into<String>, global_idx: u32) {
+        self.exports
+            .push((name.into(), EXPORT_KIND_GLOBAL, global_idx));
     }
 
     pub fn add_code(&mut self, locals: Vec<(u32, ValType)>, body: Vec<u8>) {
@@ -190,6 +264,18 @@ impl ModuleBuilder {
             encode_section(SECTION_TYPE, &payload, &mut out);
         }
 
+        if !self.imports.is_empty() {
+            let mut payload = Vec::new();
+            encode_uleb128(self.imports.len() as u32, &mut payload);
+            for (module, name, type_idx) in &self.imports {
+                encode_name(module, &mut payload);
+                encode_name(name, &mut payload);
+                payload.push(IMPORT_KIND_FUNC);
+                encode_uleb128(*type_idx, &mut payload);
+            }
+            encode_section(SECTION_IMPORT, &payload, &mut out);
+        }
+
         if !self.functions.is_empty() {
             let mut payload = Vec::new();
             encode_uleb128(self.functions.len() as u32, &mut payload);
@@ -199,13 +285,45 @@ impl ModuleBuilder {
             encode_section(SECTION_FUNCTION, &payload, &mut out);
         }
 
+        if !self.memories.is_empty() {
+            let mut payload = Vec::new();
+            encode_uleb128(self.memories.len() as u32, &mut payload);
+            for &(min_pages, max_pages) in &self.memories {
+                match max_pages {
+                    Some(max) => {
+                        payload.push(0x01);
+                        encode_uleb128(min_pages, &mut payload);
+                        encode_uleb128(max, &mut payload);
+                    }
+                    None => {
+                        payload.push(0x00);
+                        encode_uleb128(min_pages, &mut payload);
+                    }
+                }
+            }
+            encode_section(SECTION_MEMORY, &payload, &mut out);
+        }
+
+        if !self.globals.is_empty() {
+            let mut payload = Vec::new();
+            encode_uleb128(self.globals.len() as u32, &mut payload);
+            for &(val_type, mutable, init) in &self.globals {
+                payload.push(val_type.to_byte());
+                payload.push(if mutable { 0x01 } else { 0x00 });
+                payload.push(op::I32_CONST);
+                encode_sleb128(init, &mut payload);
+                payload.push(op::END);
+            }
+            encode_section(SECTION_GLOBAL, &payload, &mut out);
+        }
+
         if !self.exports.is_empty() {
             let mut payload = Vec::new();
             encode_uleb128(self.exports.len() as u32, &mut payload);
-            for (name, func_idx) in &self.exports {
+            for (name, kind, idx) in &self.exports {
                 encode_name(name, &mut payload);
-                payload.push(EXPORT_KIND_FUNC);
-                encode_uleb128(*func_idx, &mut payload);
+                payload.push(*kind);
+                encode_uleb128(*idx, &mut payload);
             }
             encode_section(SECTION_EXPORT, &payload, &mut out);
         }
@@ -347,9 +465,70 @@ mod tests {
         );
         let bytes = mb.finish();
         assert_eq!(&bytes[..8], &WASM_MAGIC);
-        assert_eq!(bytes[8], SECTION_TYPE);
-        assert!(bytes.contains(&SECTION_FUNCTION));
-        assert!(bytes.contains(&SECTION_EXPORT));
-        assert!(bytes.contains(&SECTION_CODE));
+        let section_ids = parse_section_ids(&bytes);
+        assert_eq!(
+            section_ids,
+            vec![
+                SECTION_TYPE,
+                SECTION_FUNCTION,
+                SECTION_EXPORT,
+                SECTION_CODE,
+            ]
+        );
+    }
+
+    fn parse_section_ids(bytes: &[u8]) -> Vec<u8> {
+        let mut pos = 8;
+        let mut ids = Vec::new();
+        while pos < bytes.len() {
+            ids.push(bytes[pos]);
+            pos += 1;
+            let mut len = 0u32;
+            let mut shift = 0u32;
+            loop {
+                let b = bytes[pos];
+                pos += 1;
+                len |= ((b & 0x7F) as u32) << shift;
+                if (b & 0x80) == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            pos += len as usize;
+        }
+        ids
+    }
+
+    #[test]
+    fn module_builder_emits_import_memory_and_global_sections_in_order() {
+        let mut mb = ModuleBuilder::new();
+        let oob_ty = mb.add_type(FuncType {
+            params: vec![],
+            results: vec![],
+        });
+        let oob_idx = mb.add_import_func("env", "oob", oob_ty);
+        assert_eq!(oob_idx, 0);
+        let fn_idx = mb.add_function(oob_ty);
+        assert_eq!(fn_idx, 1);
+        let mem_idx = mb.add_memory(1, None);
+        let g_idx = mb.add_global_i32(true, 16);
+        mb.add_export_memory("memory", mem_idx);
+        mb.add_export_global("heap", g_idx);
+        mb.add_export_func("f", fn_idx);
+        mb.add_code(vec![], vec![op::END]);
+
+        let bytes = mb.finish();
+        assert_eq!(
+            parse_section_ids(&bytes),
+            vec![
+                SECTION_TYPE,
+                SECTION_IMPORT,
+                SECTION_FUNCTION,
+                SECTION_MEMORY,
+                SECTION_GLOBAL,
+                SECTION_EXPORT,
+                SECTION_CODE,
+            ]
+        );
     }
 }

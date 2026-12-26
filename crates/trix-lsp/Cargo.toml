@@ -1,6 +1,6 @@
 [package]
 name = "trix-lsp"
-version = "1.8.2"
+version = "1.9.0"
 edition = "2021"
 license = "MIT"
 description = "Language Server Protocol (LSP) server for the Trix programming language (.txr)."
@@ -10,7 +10,7 @@ keywords = ["trix", "lsp", "language-server", "ide"]
 categories = ["development-tools"]
 
 [dependencies]
-trix = { package = "trix-lang", version = "1.8.2", path = "../.." }
+trix = { package = "trix-lang", version = "1.9.0", path = "../.." }
 lsp-server = "0.7"
 lsp-types = "0.95"
 serde = { version = "1", features = ["derive"] }

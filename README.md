@@ -11,7 +11,15 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.8.2`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `--wasm`, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.9.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `--wasm` com memória linear para `list<num>` e `struct`, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+
+## Destaques da v1.9.0
+
+- **Memória Linear WebAssembly para `list<num>` e `struct` escalar (`crates/trix-wasm` + `src/codegen/javascript.rs`):**
+  - Funções puras `fn` usando **`list<num>`** (`[]`, `[...]`, `list:push`, `list:len`, `xs[i]`, `for (x in xs)`) e **`struct` escalar** (`num`/`bool`, construtores nomeados/padrão, leitura e escrita de campos) agora compilam diretamente para `.wasm` com bump allocator alinhado a 8 bytes, `memory.grow` automático, reset de heap por chamada de topo e paridade estrita de `RangeError` via import `env.oob`.
+  - Ponte JS ↔ Wasm compatível com Node.js, Bun e `--target=web` standalone (Base64 + `DataView` fresco após chamadas Wasm, preservando Source Maps v3 exatos). Módulos puramente escalares permanecem sem `Import`/`Memory`/`Global`.
+- **Qualidade e validação completa no workspace:**
+  - **264/264 testes** passando (`trix-lang`: 196, `trix-lsp`: 20, `trix-desktop`: 22, `trix-wasm`: 26, incluindo 8 testes de memória linear executados no Node.js **e** no Bun), **0 warnings** em `RUSTFLAGS="-D warnings"` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Destaques da v1.8.2
 
@@ -110,7 +118,7 @@
 | **[`trix-lang`](https://crates.io/crates/trix-lang)** (binário `trix`) | **Sim (base)** | Compilador principal (`.txr` → `.mjs`), `trix run`, `trix build`, `trix check`, `trix fmt` e `trix dev`. Zero dependências externas. | `cargo install trix-lang` |
 | **[`trix-lsp`](https://crates.io/crates/trix-lsp)** | Opcional (IDE) | Servidor Language Server Protocol (LSP) que dá autocomplete, hover, go-to-definition e diagnósticos em tempo real ao digitar no editor. | `cargo install trix-lsp` |
 | **[`trix-desktop`](https://crates.io/crates/trix-desktop)** | Opcional (Desktop) | Casca desktop nativa com WebView (`tao` + `wry`) para rodar apps `.txr` em janela nativa via `trix desktop` e empacotar com `trix package` (no Linux requer `webkit2gtk-4.1` / `gtk3`). | `cargo install trix-desktop` |
-| **[`trix-wasm`](https://crates.io/crates/trix-wasm)** | Opcional (Performance) | Acelerador WebAssembly v1 100% Rust zero-dep que compila funções puras `fn` escalares (`num`/`bool`) para `.wasm` ao usar `--wasm`. | `cargo install trix-wasm` |
+| **[`trix-wasm`](https://crates.io/crates/trix-wasm)** | Opcional (Performance) | Acelerador WebAssembly v1 100% Rust zero-dep que compila funções puras `fn` escalares (`num`/`bool`) e com memória linear (`list<num>` e `struct` escalar) para `.wasm` ao usar `--wasm`. | `cargo install trix-wasm` |
 | **Extensão VS Code (`f4r0f4.trix-lang`)** | Opcional (VS Code / Forks) | Syntax highlighting, ícone `.txr`, snippets, formatação e cliente LSP automático (usa `trix-lsp` se instalado, ou faz fallback para `trix`). | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) · [Open VSX](https://open-vsx.org/extension/f4r0f4/trix-lang) |
 
 **Qual instalar?**
@@ -283,29 +291,30 @@ trix run examples/task_manager/main.txr
 
 ## Performance / Benchmarks
 
-Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 5 execuções na `v1.8.2`):
+Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 5 execuções na `v1.9.0`):
 
 - **Acelerador WebAssembly (`--wasm`):**
-  - Em **`ray3d` (`240 × 135 × 20` frames)**: `Trix --wasm` no Bun alcança **`31.42 ms` (`636.5 FPS`)** (**1.86×** sobre Trix JS, **1.92×** sobre JS puro) e no Node.js **`57.84 ms` (`345.8 FPS`)** (**1.30×** sobre Trix JS, **1.33×** sobre JS puro), com `.wasm` de **2.60 KB** e build em **1.99 ms**.
-  - Em **primos ≤ `200.000` (`v1.8.2`)**: **`29.85 ms`** no Bun (**-17.4%** vs `v1.8.0`, superando Trix JS e JS puro) e **`55.11 ms`** no Node.js (**-15.9%** vs `v1.8.0`).
-  - Em **`fib(38)`**: **`256.96 ms`** no Node.js (**1.21×** sobre JS puro) e **`206.02 ms`** no Bun.
-- **Zero overhead sobre JS puro (e mais rápida com codegen otimizado):** chamadas diretas `Math.*`, *constant folding* e tree-shaking do runtime (`v1.3.0`–`v1.8.2`).
-- **Build instantâneo:** **0.86–1.99 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
+  - Em **`ray3d` (`240 × 135 × 20` frames)**: `Trix --wasm` no Bun alcança **`37.75 ms` (`529.8 FPS`)** (**1.83×** sobre Trix JS, **1.91×** sobre JS puro) e no Node.js **`75.27 ms` (`265.7 FPS`)** (**1.28×** sobre Trix JS, **1.31×** sobre JS puro), com `.wasm` de **2.60 KB** e build em **2.49 ms**.
+  - Em **primos ≤ `200.000`**: **`30.10 ms`** no Bun (**1.14×** vs JS puro) e **`52.06 ms`** no Node.js (**1.21×** vs Trix JS, **1.09×** vs JS puro).
+  - Em **`fib(38)`**: **`243.96 ms`** no Node.js (**1.28×** sobre Trix JS e JS puro) e **`207.34 ms`** no Bun (**1.06×** sobre Trix JS).
+  - Em **`particles` (`list<num>` + `struct Vec3`, novo na `v1.9.0`)**: execução 100% em memória linear Wasm (`.wasm` de **1.23 KB**, `.mjs` **2.79 KB** vs `3.56 KB` JS opt) com **checksum exato idêntico (`106712642031`)** em Node.js e Bun (`47.85 ms` Bun / `108.59 ms` Node.js).
+- **Zero overhead sobre JS puro (e mais rápida com codegen otimizado):** chamadas diretas `Math.*`, *constant folding* e tree-shaking do runtime (`v1.3.0`–`v1.9.0`).
+- **Build instantâneo:** **1.00–2.49 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
 
-| Alvo / Runtime | `ray3d` (ms) | `ray3d` FPS | `primes` (ms) | `fib(38)` (ms) | Build (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Trix (`--wasm`, Bun 1.4.5)** | **31.42** | **636.5** | **29.85** | **206.02** | **1.51–1.99** |
-| Trix (JS opt, Bun 1.4.5) | 58.48 | 342.0 | 30.49 | 209.29 | 0.86–1.36 |
-| JS puro (Bun 1.4.5) | 60.32 | 331.6 | 31.34 | 208.87 | — |
-| **Trix (`--wasm`, Node.js v26.15.0)** | **57.84** | **345.8** | **55.11** | **256.96** | **1.51–1.99** |
-| Trix (JS opt, Node.js v26.15.0) | 75.26 | 265.7 | 51.71 | 311.53 | 0.86–1.36 |
-| JS puro (Node.js v26.15.0) | 76.67 | 260.9 | 52.97 | 310.31 | — |
+| Alvo / Runtime | `particles` (ms) | `ray3d` (ms) | `ray3d` FPS | `primes` (ms) | `fib(38)` (ms) | Build (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **47.85** | **37.75** | **529.8** | **30.10** | **207.34** | **1.77–2.49** |
+| Trix (JS opt, Bun 1.4.5) | 42.36 | 68.99 | 289.9 | 31.95 | 219.73 | 1.00–1.79 |
+| JS puro (Bun 1.4.5) | 38.08 | 72.05 | 277.6 | 34.25 | 209.97 | — |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **108.59** | **75.27** | **265.7** | **52.06** | **243.96** | **1.77–2.49** |
+| Trix (JS opt, Node.js v26.15.0) | 76.58 | 96.59 | 207.1 | 62.87 | 311.31 | 1.00–1.79 |
+| JS puro (Node.js v26.15.0) | 57.29 | 98.85 | 202.3 | 56.77 | 312.40 | — |
 
-> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabelas completas (`fib(38)`, primos ≤ `200.000`, `ray3d`, tamanhos `.wasm`/`.mjs` e comparativo amplo com 13 alvos incluindo C, C++, Rust, Go, LuaJIT e Python) em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
+> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabelas completas (`particles`, `fib(38)`, primos ≤ `200.000`, `ray3d`, tamanhos `.wasm`/`.mjs` e comparativo amplo com 13 alvos incluindo C, C++, Rust, Go, LuaJIT e Python) em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.8.2`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.9.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Benchmarks de velocidade:** [docs/BENCHMARKS.md](./docs/BENCHMARKS.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)

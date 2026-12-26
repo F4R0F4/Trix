@@ -4,6 +4,27 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.9.0] - 2026-12-26
+
+### Adicionado
+- **Memória Linear WebAssembly para `list<num>` e `struct` escalar (`crates/trix-wasm/src/encoder.rs`, `compiler.rs`, `lib.rs`, `main.rs`):**
+  - Encoder Wasm v1 estendido com emissão sob demanda das seções `Import` (2), `Memory` (5) e `Global` (6) e opcodes de memória/globais/inteiros (`DROP`, `GLOBAL_GET`/`SET`, `I32_LOAD`/`F64_LOAD`, `I32_STORE`/`F64_STORE`, `MEMORY_SIZE`/`GROW`, `I32_*`). Módulos puramente escalares continuam sem emitir `Import`/`Memory`/`Global`.
+  - Análise de elegibilidade em ponto fixo suportando `list<num>` (`[]`, `[...]`, `list:len`, `list:push`, `xs[i]` leitura/escrita, `for (x in xs)`) e `struct` escalar (`num` 8B/8, `bool` 4B/4, `total_size` múltiplo de 8, construtores nomeados `Struct(k = v)` e padrão `Struct()`, acesso/mutação de campos), com invalidação segura de `u32_ranges` em `for (x in xs)`.
+  - Allocator e runtime de memória linear sob demanda: import `env.oob () -> ()` lançando `RangeError`, `memory 0` (1 página inicial, exportada como `"memory"`), global `__heap_ptr = 16`, `__trix_alloc` (alinhado a 8B com `memory.grow` automático), `__trix_reset_heap`, `__trix_list_new`, `__trix_list_push` (`cap * 2`, mín. 4) e `__trix_list_get`/`__trix_list_set` com checagem estrita (`idx >= 0 && idx < len && idx == trunc(idx)`, senão `call env.oob; unreachable`).
+- **Ponte JS ↔ Wasm no codegen JavaScript (`src/codegen/javascript.rs`):**
+  - `CodegenOptions` estendido com `wasm_needs_oob_import`, `wasm_bridge_preamble` e `wasm_fn_wrappers` (com tree-shaking em `RuntimeUsage::scan`, emissão linha por linha via `CodeWriter` preservando linhas do Source Map v3 e `export` em `--target=web`).
+  - Wrappers de marshaling (`_wasmDepth`, `_wasmWriteList`/`_wasmReadList`/`_wasmSyncList`, `_wasmWriteStruct_<N>`/`_wasmReadStruct_<N>`/`_wasmSyncStruct_<N>`) sempre lendo `new DataView(_wasmExports.memory.buffer)` fresco após chamadas Wasm, com sync-back de parâmetros mutáveis, preservação de identidade de retorno e reset de heap em `finally` quando `_wasmDepth === 0` — 100% compatível com Node.js, Bun e `--target=web` standalone (sem `Buffer.from` ou `node:*`).
+- **Testes, benchmarks e documentação (`v1.9.0`):**
+  - **11 novos testes** no workspace (**264/264 testes passando**, 0 erros, 0 warnings em `RUSTFLAGS="-D warnings"` e `cargo clippy --workspace --all-targets -- -D warnings`): `trix-lang` **196** (+2 testes da ponte JS ↔ Wasm + Source Map v3), `trix-lsp` **20**, `trix-desktop` **22**, `trix-wasm` **26** (+8 testes em `crates/trix-wasm/tests/wasm_memory_tests.rs` executados no Node.js **e** no Bun cobrindo `push` de 15.000 elementos/`memory.grow`, `for-in`, `struct` alinhado, 14 casos `RangeError`, reentrância + 500 chamadas em 1 página fixa, fallback transitivo, `--target=web` standalone + Source Map v3 e CLI `trix-wasm run`).
+  - **4 benchmarks reais (`docs/BENCHMARKS.md`, `i5-1335U`, mediana de 5 execuções):** novo benchmark `particles` (`list<num>` + `struct Vec3`, checksum exato `106712642031` em Node.js e Bun, `.wasm` de `1.23 KB`), além de `fib(38)` (`243.96 ms` Node, `1.28×` vs JS puro), primos ≤ `200.000` (`30.10 ms` Bun `1.14×` / `52.06 ms` Node `1.09×` vs JS puro) e `ray3d` (`37.75 ms` / `529.8 FPS` Bun `1.91×` vs JS puro).
+  - Versão alinhada para `1.9.0` nas 4 crates do workspace (`trix-lang`, `trix-lsp`, `trix-desktop`, `trix-wasm`) e documentação sincronizada (`SPEC.md`, `docs/BENCHMARKS.md`, `docs/REFERENCE.md`, `README.md`, `CHANGELOG.md`).
+
+### Corrigido
+- **Construtores padrão `Struct()` sem argumentos em `crates/trix-wasm/src/compiler.rs`:** reconhecidos como `ExprKind::FnCall { name, args: [] }` (além de `StructLit`) na elegibilidade, detecção de heap, inferência e emissão (`emit_struct_lit`).
+- **Inicialização limpa de campos omitidos em `StructLit` (`crates/trix-wasm/src/compiler.rs`):** campos omitidos são zerados explicitamente na memória linear para evitar leitura de bytes residuais após `__trix_reset_heap()`.
+- **Segurança de `for (x in xs)` durante realocação (`crates/trix-wasm/src/compiler.rs`):** `len` e `data_ptr` passam a ser relidos do header a cada iteração para evitar ponteiro obsoleto em caso de `list:push` / `memory.grow` dentro do laço.
+- **Inspeção de seções em `encoder.rs`:** teste unitário `module_builder_emits_valid_header_and_sections` atualizado para inspecionar IDs de seção reais em vez de busca bruta de bytes.
+
 ## [1.8.2] - 2026-12-26
 
 ### Otimizado

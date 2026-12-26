@@ -1,13 +1,88 @@
-# Benchmarks da Trix (`v1.8.2`)
+# Benchmarks da Trix (`v1.9.0`)
 
-Comparativo de desempenho de CPU medindo a **Trix (`v1.8.2` — modo JS otimizado e acelerador WebAssembly `--wasm`)** em dois runtimes (**Bun** e **Node.js**) contra linguagens/runtimes populares executados localmente na mesma máquina.
+Comparativo de desempenho de CPU medindo a **Trix (`v1.9.0` — modo JS otimizado e acelerador WebAssembly `--wasm` com memória linear para `list<num>` e `struct` escalar)** em dois runtimes (**Bun** e **Node.js**) contra linguagens/runtimes populares executados localmente na mesma máquina.
 
 > [!NOTE]
-> Estes resultados representam **microbenchmarks sintéticos de CPU** (recursão, laços aritméticos e raytracing 3D em ponto flutuante) em uma máquina local. O desempenho real varia conforme o tipo de carga (I/O, memória, strings, concorrência), versão do runtime e hardware.
+> Estes resultados representam **microbenchmarks sintéticos de CPU** (simulação em memória linear com `list<num>`/`struct`, recursão, laços aritméticos e raytracing 3D em ponto flutuante) em uma máquina local. O desempenho real varia conforme o tipo de carga (I/O, memória, strings, concorrência), versão do runtime e hardware.
 
 ---
 
-## v1.8.2 — Otimização de `%` e loops numéricos no `--wasm`
+## v1.9.0 — Memória Linear WebAssembly (`list<num>` e `struct`)
+
+A **`v1.9.0`** expande o acelerador `--wasm` (`crates/trix-wasm`, 100% Rust zero-dep) com **memória linear WebAssembly** (`memory 0`, bump allocator alinhado a 8 bytes com `memory.grow` automático e reset de heap por chamada de topo), habilitando a compilação nativa de funções `fn` que manipulam **`list<num>`** (`[]`, `[...]`, `list:push`, `list:len`, `xs[i]`, `for (x in xs)`) e **`struct` escalar** (`num`/`bool`, construtores nomeados/padrão, leitura e escrita de campos), com paridade estrita de `RangeError` via import `env.oob` e ponte JS ↔ Wasm compatível com Node.js, Bun e `--target=web` standalone (Base64 + `DataView`). Módulos puramente escalares (`fib`, `primes`, `ray3d`) continuam sem emitir seções `Import`/`Memory`/`Global`.
+
+### Metodologia (`v1.9.0`)
+
+- **Máquina:** `13th Gen Intel(R) Core(TM) i5-1335U`, Linux `x86_64` (Arch Linux)
+- **Runtimes:** `Bun 1.4.5`, `Node.js v26.15.0`
+- **Regras:** **mediana de 5 execuções** (e mediana de 5 builds `--no-sourcemap`), validando saída exata em 100% das execuções:
+  1. **`particles.txr` (`list<num>` + `struct Vec3`, novo na `v1.9.0`):** `simParticles(2000, 4000)` criando `list<num>` com `list:push`, atualizando `xs[i]` e `v.x`/`v.y`/`v.z`/`v.active` em 8.000.000 iterações e somando via `for (x in xs)` → `106712642031`
+  2. **`fib(38)`** → `39088169`
+  3. **Primos ≤ `200.000`** (`isPrime` + `countPrimes` + `sumPrimes`, mesma assinatura da `v1.8.0`/`v1.8.2`) → `17984 1709600813`
+  4. **`ray3d.txr`** (`240 × 135 × 20` frames) → `92454615`
+
+### Benchmark 1 — `particles` (`list<num>` + `struct Vec3`, `2000 × 4000`, `v1.9.0`)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| JS puro (Bun 1.4.5) | 38.08 | — | 1.00× |
+| Trix (JS opt, Bun 1.4.5) | 42.36 | 1.00× | 0.90× |
+| **Trix (`--wasm`, Bun 1.4.5)** | **47.85** | **0.89×** | **0.80×** |
+| JS puro (Node.js v26.15.0) | 57.29 | — | 1.00× |
+| Trix (JS opt, Node.js v26.15.0) | 76.58 | 1.00× | 0.75× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **108.59** | **0.71×** | **0.53×** |
+
+- **Análise (`particles`):** `Trix --wasm` executa 100% da simulação em memória linear Wasm (`.wasm` de apenas `1.23 KB`, `.mjs` menor que o modo JS opt: `2.79 KB` vs `3.56 KB`) com **checksum exato idêntico (`106712642031`)** nos 6 alvos. Como cada acesso `xs[i]` invoca os helpers `__trix_list_get`/`__trix_list_set` com checagem estrita de `RangeError` (`idx >= 0 && idx < len && idx == trunc(idx)`) em 16 milhões de acessos — enquanto V8/JSC fazem *bounds-check hoisting* em loops JS — o modo `--wasm` paga o custo da chamada + validação por acesso; o *inlining* com *fast-path* via `u32_ranges` fica como otimização natural para versões futuras.
+
+### Benchmark 2 — `fib(38)` (recursão escalar, `v1.9.0`)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **207.34** | **1.06×** | **1.01×** |
+| JS puro (Bun 1.4.5) | 209.97 | — | 1.00× |
+| Trix (JS opt, Bun 1.4.5) | 219.73 | 1.00× | 0.96× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **243.96** | **1.28×** | **1.28×** |
+| Trix (JS opt, Node.js v26.15.0) | 311.31 | 1.00× | 1.00× |
+| JS puro (Node.js v26.15.0) | 312.40 | — | 1.00× |
+
+### Benchmark 3 — Primos ≤ `200.000` (laços com `%`, `v1.9.0`)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **30.10** | **1.06×** | **1.14×** |
+| Trix (JS opt, Bun 1.4.5) | 31.95 | 1.00× | 1.07× |
+| JS puro (Bun 1.4.5) | 34.25 | — | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **52.06** | **1.21×** | **1.09×** |
+| JS puro (Node.js v26.15.0) | 56.77 | — | 1.00× |
+| Trix (JS opt, Node.js v26.15.0) | 62.87 | 1.00× | 0.90× |
+
+### Benchmark 4 — `ray3d` (`240 × 135 × 20` frames, `v1.9.0`)
+
+| Alvo / Runtime | Mediana (ms) | FPS | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **37.75** | **529.8** | **1.83×** | **1.91×** |
+| Trix (JS opt, Bun 1.4.5) | 68.99 | 289.9 | 1.00× | 1.04× |
+| JS puro (Bun 1.4.5) | 72.05 | 277.6 | — | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **75.27** | **265.7** | **1.28×** | **1.31×** |
+| Trix (JS opt, Node.js v26.15.0) | 96.59 | 207.1 | 1.00× | 1.02× |
+| JS puro (Node.js v26.15.0) | 98.85 | 202.3 | — | 1.00× |
+
+### Tempo de Build e Tamanho dos Artefatos (`v1.9.0`, `--no-sourcemap`, mediana de 5 builds)
+
+| Benchmark | Modo | Build (ms) | `.mjs` | `.wasm` | Total |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `particles` | JS opt | 1.07 | 3647 B (3.56 KB) | — | 3.56 KB |
+| `particles` | **`--wasm`** | **1.88** | **2856 B (2.79 KB)** | **1262 B (1.23 KB)** | **4.02 KB** |
+| `fib(38)` | JS opt | 1.00 | 742 B | — | 742 B |
+| `fib(38)` | **`--wasm`** | **2.03** | **899 B** | **84 B** | **983 B** |
+| `primes` | JS opt | 1.18 | 1700 B | — | 1.66 KB |
+| `primes` | **`--wasm`** | **1.77** | **1556 B** | **373 B** | **1.88 KB** |
+| `ray3d` | JS opt | 1.79 | 11288 B (11.02 KB) | — | 11.02 KB |
+| `ray3d` | **`--wasm`** | **2.49** | **4578 B (4.47 KB)** | **2667 B (2.60 KB)** | **7.08 KB (-36%)** |
+
+---
+
+## Histórico — v1.8.2 — Otimização de `%` e loops numéricos no `--wasm`
 
 A **`v1.8.2`** introduz otimizações direcionadas no emissor WebAssembly (`crates/trix-wasm/src/compiler.rs`), preservando **100% de paridade `Object.is` com JavaScript** (`NaN`, `Infinity`, `-0`, negativos, decimais e `% 0`):
 

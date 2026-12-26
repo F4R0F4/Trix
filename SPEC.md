@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.8.2`)
+# Trix Language Specification (`v1.9.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -821,15 +821,15 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.8.2`)
+## 8. Convenções para o Compilador (`v1.9.0`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.8.2`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (`trix-lang`, raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP, `crates/trix-desktop` para a casca desktop nativa com WebView e `crates/trix-wasm` para o acelerador WebAssembly opt-in).
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.9.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (`trix-lang`, raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP, `crates/trix-desktop` para a casca desktop nativa com WebView e `crates/trix-wasm` para o acelerador WebAssembly opt-in).
 - **Palavras reservadas (34):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `extern`, `async`, `load`, `kill`, `true`, `false`. (`as` é contextual dentro de `extern`; `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web) + Source Map v3 [+ opcional WebAssembly v1 para fn puras via --wasm]`.
-- **Fora de escopo na v1.8.2 (planejado para `v1.9+`):** memória linear Wasm para `list<num>` / `struct` e instruções SIMD.
+- **Fora de escopo na v1.9.0 (planejado para `v2.0+`):** instruções Wasm SIMD, memória linear para `text`/`map`/`list<struct>` aninhado e GC Wasm.
 
-## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop, Empacotamento, Wasm e Diagnósticos (`v1.8.2`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop, Empacotamento, Wasm e Diagnósticos (`v1.9.0`)
 
 ### 9.1 Comandos da CLI
 - `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...] [--no-sourcemap] [--wasm]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`), gera `<stem>.mjs.map` (salvo com `--no-sourcemap`) e, com `--wasm`, acelera `fn` puras escalares via WebAssembly v1 (`crates/trix-wasm`).
@@ -950,3 +950,11 @@ Compila automaticamente as funções `fn` puras escalares do `.txr` para um mód
 - **Otimizações de `%` (resto) e loops numéricos em `crates/trix-wasm` (`v1.8.2`):**
   - *Fast-paths* seguros para divisores constantes finitos não-zero (incluindo multiplicação recíproca exata para potências de 2), comparações `(a % b) == 0` / `(a % b) != 0` (eliminando o ramo `-0` quando descartado pela igualdade IEEE 754) e *constant folding* numérico finito dentro do emissor Wasm.
   - Em loops `for`/`while` numéricos com limites inteiros/finitos e `i = i + 1` (ex.: crivo/divisão por tentativa em `primes`), redução de branches redundantes dentro do caminho quente (sem `if |b| == Infinity` quando `b` já é provado finito em `for` ou constante), mantendo **100% de paridade `Object.is` com JavaScript** em `NaN`, `Infinity`, `-0`, negativos, decimais e `% 0`.
+- **Memória linear WebAssembly (`memory`) para `list<num>` e `struct` escalar (`v1.9.0`):**
+  - **Seções sob demanda:** `Import` (`env.oob` lançando `RangeError`), `Memory` (exportada como `memory`, 1 página inicial de 64 KiB com `memory.grow` automático) e `Global` (`__heap_ptr` mutável `i32`, alocador bump alinhado a 8 bytes via `__trix_alloc` / `__trix_reset_heap`) são emitidas **apenas** quando houver pelo menos uma `fn` elegível que utilize memória linear (mantendo módulos puramente escalares intactos).
+  - **Layout binário alinhado:**
+    - `list<num>`: ponteiro `i32` para header de 16 bytes `{ data_ptr: i32 @0, len: i32 @4, cap: i32 @8 }` + array contíguo de `f64` alinhado a 8 bytes.
+    - `struct` escalar (todos os campos `num` ou `bool`): ponteiro `i32` para bloco fixo alinhado a 8 bytes (`num`: 8 B alinhado a 8; `bool`: 4 B alinhado a 4).
+  - **Operações suportadas em Wasm:** literais `[...]` / `[]` (`list<num>`) e `Struct(...)` / `Struct()`, leitura/escrita indexada (`xs[i]`, `attribute:xs[i] = val`) com checagem exata de inteiro e limites (`env.oob` → `RangeError`), acesso/escrita de campos (`s.campo`, `attribute:s.campo = val`), `list:len(xs)`, `list:push(xs, val)` (com crescimento `cap * 2`), `for (x in xs)` sobre `list<num>`, e chamadas entre `fn` Wasm passando/retornando `list<num>` e `struct` escalar.
+  - **Fallback automático mantido:** `text`, `char`, `map`, `list<T>` não-`num`, `struct` com campos não-escalares, `try`/`catch`/`throw`, `json:`, `convert:` (e `fn` que os chamem transitivamente) permanecem em JavaScript.
+  - **Ponte JS ↔ Wasm (zero `Buffer.from`, zero `node:*`):** os wrappers gerados no `.mjs` usam `DataView` / `Float64Array` sobre `_wasmExports.memory.buffer`, empilhando argumentos `list<num>`/`struct` no heap bump (controlado por `_wasmDepth` para suportar chamadas reentrantes/recursivas sem corrupção), convertendo o retorno de volta para objetos/arrays JS e resetando `__heap_ptr` em `finally` quando `_wasmDepth === 0`. Funciona igualmente em `--target=node`, `--target=web` e `trix-desktop`.

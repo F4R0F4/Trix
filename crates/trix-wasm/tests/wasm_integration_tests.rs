@@ -33,8 +33,7 @@ fn compile_both(
         generated_file: Some("out_js.mjs".to_string()),
         output_dir: Some(dir.to_path_buf()),
         loader_source_map: Some(&source_map),
-        wasm_bytes_base64: None,
-        wasm_functions: None,
+        ..Default::default()
     };
     let js_gen = codegen::javascript::generate_with_options(&program, &ctx, target, &js_opts);
     fs::write(&js_path, &js_gen.code).expect("write out_js.mjs");
@@ -43,17 +42,25 @@ fn compile_both(
     }
 
     let artifact = trix_wasm::compile_to_wasm(&program, &ctx).expect("compile_to_wasm");
-    let (wasm_path, wasm_b64, wasm_fns) = match &artifact {
+    let (wasm_path, wasm_b64, wasm_fns, wasm_oob, wasm_preamble, wasm_wrappers) = match &artifact {
         Some(art) => {
             let wp = dir.join("out_wasm.wasm");
             fs::write(&wp, &art.bytes).expect("write out_wasm.wasm");
+            let wrappers = if art.fn_wrappers.is_empty() {
+                None
+            } else {
+                Some(art.fn_wrappers.clone())
+            };
             (
                 Some(wp),
                 Some(art.base64.clone()),
                 Some(art.functions.clone()),
+                art.needs_oob_import,
+                art.bridge_preamble.clone(),
+                wrappers,
             )
         }
-        None => (None, None, None),
+        None => (None, None, None, false, None, None),
     };
 
     let wasm_mjs_path = dir.join("out_wasm.mjs");
@@ -64,6 +71,9 @@ fn compile_both(
         loader_source_map: Some(&source_map),
         wasm_bytes_base64: wasm_b64,
         wasm_functions: wasm_fns,
+        wasm_needs_oob_import: wasm_oob,
+        wasm_bridge_preamble: wasm_preamble,
+        wasm_fn_wrappers: wasm_wrappers,
     };
     let wasm_gen = codegen::javascript::generate_with_options(&program, &ctx, target, &wasm_opts);
     fs::write(&wasm_mjs_path, &wasm_gen.code).expect("write out_wasm.mjs");
