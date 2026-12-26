@@ -3,9 +3,28 @@
   "displayName": "Trix Language",
   "description": "Language Server (LSP) with hover, go-to-definition, completion, formatting, syntax highlighting, snippets, and live multi-file diagnostics for the Trix programming language (.txr).",
   "version": "1.7.0",
-  "publisher": "trix-lang",
+  "publisher": "f4r0f4",
   "license": "MIT",
   "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#18181b",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/F4R0F4/Trix.git"
+  },
+  "homepage": "https://github.com/F4R0F4/Trix#readme",
+  "bugs": {
+    "url": "https://github.com/F4R0F4/Trix/issues"
+  },
+  "keywords": [
+    "trix",
+    "txr",
+    "programming-language",
+    "lsp",
+    "syntax-highlighting"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
