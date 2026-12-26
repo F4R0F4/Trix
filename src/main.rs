@@ -10,13 +10,13 @@ fn print_help() {
 trix {} - Compilador e ferramentas da linguagem Trix
 
 Uso:
-  trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]
+  trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]
                                          Compila o arquivo (e imports) em um bundle .mjs
-  trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]
+  trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]
                                          Alias retrocompatível para 'trix build'
-  trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]
+  trix run <arquivo.txr> [saida.mjs] [--no-sourcemap] [--wasm]
                                          Compila e executa o bundle com Node.js (fallback: Bun)
-  trix dev <arquivo.txr> [--port <n>] [--no-sourcemap]
+  trix dev <arquivo.txr> [--port <n>] [--no-sourcemap] [--wasm]
                                          Inicia servidor dev com target=web e live reload (padrão: 3000)
   trix lsp                               Inicia o servidor LSP (trix-lsp) via stdio
   trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]
@@ -34,6 +34,7 @@ Uso:
 Opções:
   --target=node | --target=web           Alvo de compilação (padrão: node)
   --no-sourcemap                         Desativa geração de source map (.mjs.map)
+  --wasm                                 Acelera funções puras escalares via WebAssembly (trix-wasm)
   --port <porta> | --port=<porta>        Porta do dev server (padrão: 3000)
   --title <texto>                        Título da janela em 'trix desktop' / 'trix package'
   --width <px> | --height <px>           Dimensões da janela em 'trix desktop' / 'trix package'
@@ -137,6 +138,19 @@ fn extract_no_sourcemap(args: &[String]) -> (bool, Vec<String>) {
     (no_sourcemap, rest)
 }
 
+fn extract_wasm(args: &[String]) -> (bool, Vec<String>) {
+    let mut wasm = false;
+    let mut rest = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg == "--wasm" {
+            wasm = true;
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (wasm, rest)
+}
+
 fn sourcemap_output_path(output_path: &str) -> PathBuf {
     PathBuf::from(format!("{output_path}.map"))
 }
@@ -192,6 +206,7 @@ fn compile_file(input_path: &str, output_path: &str, target: Target, enable_sour
             .map(Path::to_path_buf)
             .or_else(|| Some(PathBuf::from("."))),
         loader_source_map: Some(&source_map),
+        ..Default::default()
     };
     let generated = codegen::javascript::generate_with_options(&program, &ctx, target, &options);
 
@@ -363,7 +378,8 @@ fn cmd_check(args: &[String]) {
 }
 
 fn cmd_build(args: &[String], usage: &str) {
-    let (no_sourcemap, args) = extract_no_sourcemap(args);
+    let (wasm, args) = extract_wasm(args);
+    let (no_sourcemap, args) = extract_no_sourcemap(&args);
     let (target, rest) = extract_target(&args).unwrap_or_else(|msg| {
         eprintln!("{msg}");
         std::process::exit(1);
@@ -376,6 +392,20 @@ fn cmd_build(args: &[String], usage: &str) {
         eprintln!("{usage}");
         std::process::exit(1);
     }
+    if wasm {
+        let mut forwarded = vec!["build".to_string(), input_path.clone()];
+        if let Some(out) = rest.get(1) {
+            forwarded.push(out.clone());
+        }
+        forwarded.push(match target {
+            Target::Node => "--target=node".to_string(),
+            Target::Web => "--target=web".to_string(),
+        });
+        if no_sourcemap {
+            forwarded.push("--no-sourcemap".to_string());
+        }
+        run_companion_binary("trix-wasm", "crates/trix-wasm", &forwarded);
+    }
     let output_path = rest
         .get(1)
         .cloned()
@@ -385,8 +415,9 @@ fn cmd_build(args: &[String], usage: &str) {
 }
 
 fn cmd_dev(args: &[String]) {
-    let usage = "Uso: trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap]";
-    let (no_sourcemap, args) = extract_no_sourcemap(args);
+    let usage = "Uso: trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap] [--wasm]";
+    let (wasm, args) = extract_wasm(args);
+    let (no_sourcemap, args) = extract_no_sourcemap(&args);
     let (port, rest) = extract_port(&args).unwrap_or_else(|msg| {
         eprintln!("{msg}");
         std::process::exit(1);
@@ -399,7 +430,8 @@ fn cmd_dev(args: &[String]) {
         eprintln!("{usage}");
         std::process::exit(1);
     }
-    if let Err(err) = dev_server::run_dev_server_with_options(entry_path, port, no_sourcemap) {
+    if let Err(err) = dev_server::run_dev_server_with_options(entry_path, port, no_sourcemap, wasm)
+    {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -517,9 +549,9 @@ fn cmd_fmt(args: &[String]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]");
-        eprintln!("     trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]");
-        eprintln!("     trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap]");
+        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]");
+        eprintln!("     trix run <arquivo.txr> [saida.mjs] [--no-sourcemap] [--wasm]");
+        eprintln!("     trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap] [--wasm]");
         eprintln!("     trix lsp");
         eprintln!("     trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]");
         eprintln!("     trix package <arquivo.txr> [--name \"...\"] [--title \"...\"] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]");
@@ -542,12 +574,13 @@ fn main() {
         "build" => {
             cmd_build(
                 &args[2..],
-                "Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]",
+                "Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]",
             );
         }
         "run" => {
-            let usage = "Uso: trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]";
-            let (no_sourcemap, rest) = extract_no_sourcemap(&args[2..]);
+            let usage = "Uso: trix run <arquivo.txr> [saida.mjs] [--no-sourcemap] [--wasm]";
+            let (wasm, args_no_wasm) = extract_wasm(&args[2..]);
+            let (no_sourcemap, rest) = extract_no_sourcemap(&args_no_wasm);
             let Some(input_path) = rest.first() else {
                 eprintln!("{usage}");
                 std::process::exit(1);
@@ -555,6 +588,16 @@ fn main() {
             if input_path.starts_with('-') || rest.len() > 2 {
                 eprintln!("{usage}");
                 std::process::exit(1);
+            }
+            if wasm {
+                let mut forwarded = vec!["run".to_string(), input_path.clone()];
+                if let Some(out) = rest.get(1) {
+                    forwarded.push(out.clone());
+                }
+                if no_sourcemap {
+                    forwarded.push("--no-sourcemap".to_string());
+                }
+                run_companion_binary("trix-wasm", "crates/trix-wasm", &forwarded);
             }
             let output_path = rest
                 .get(1)
@@ -587,7 +630,7 @@ fn main() {
         _input_path => {
             cmd_build(
                 &args[1..],
-                "Uso: trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]",
+                "Uso: trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]",
             );
         }
     }

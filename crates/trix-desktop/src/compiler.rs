@@ -56,6 +56,7 @@ pub fn compile_entry_web_to(entry_path: &Path, output_path: &Path) -> Result<(),
             .map(|s| s.to_string()),
         output_dir: output_path.parent().map(|p| p.to_path_buf()),
         loader_source_map: Some(&source_map),
+        ..Default::default()
     };
     let generated = trix::codegen::javascript::generate_with_options(
         &program,

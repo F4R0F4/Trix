@@ -166,6 +166,7 @@ fn compile_web_bundle(entry_path: &Path, project_root: &Path) -> Result<Compiled
         generated_file: Some(format!("{stem}.mjs")),
         output_dir: Some(project_root.join("dist")),
         loader_source_map: Some(&source_map),
+        ..Default::default()
     };
     let generated = trix::codegen::javascript::generate_with_options(
         &program,

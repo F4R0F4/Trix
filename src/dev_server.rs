@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -96,11 +97,27 @@ fn sourcemap_output_path(output_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn find_companion_binary(name: &str) -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let candidate = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&exe_name)));
+    match candidate {
+        Some(path) if path.is_file() => path,
+        _ => PathBuf::from(name),
+    }
+}
+
 fn compile_web_detailed(
     entry_path: &str,
     project_root: &Path,
     output_path: &Path,
     enable_sourcemap: bool,
+    wasm: bool,
 ) -> Result<Vec<PathBuf>, (String, Option<Vec<PathBuf>>)> {
     let (program, source_map) =
         loader::load_program(entry_path).map_err(|e| (e.message, None))?;
@@ -110,6 +127,41 @@ fn compile_web_detailed(
         .iter()
         .map(|f| resolve_watch_path(project_root, &f.path))
         .collect();
+
+    if wasm {
+        let mut cmd = Command::new(find_companion_binary("trix-wasm"));
+        cmd.arg("build")
+            .arg(entry_path)
+            .arg(output_path)
+            .arg("--target=web");
+        if !enable_sourcemap {
+            cmd.arg("--no-sourcemap");
+        }
+        let output = cmd.output().map_err(|e| {
+            let msg = if e.kind() == io::ErrorKind::NotFound {
+                "Erro: binário 'trix-wasm' não encontrado ao lado de 'trix' nem no PATH.\nInstale com: cargo install --path crates/trix-wasm".to_string()
+            } else {
+                format!("Erro ao executar 'trix-wasm': {e}")
+            };
+            (msg, Some(watched_files.clone()))
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!(
+                    "Erro: 'trix-wasm' retornou status {}",
+                    output.status.code().unwrap_or(1)
+                )
+            };
+            return Err((msg, Some(watched_files)));
+        }
+        return Ok(watched_files);
+    }
 
     let ctx = semantic::analyze_for_target(&program, Target::Web).map_err(|errs| {
         let formatted: Vec<String> = errs
@@ -135,6 +187,7 @@ fn compile_web_detailed(
             .map(str::to_string),
         output_dir: output_path.parent().map(Path::to_path_buf),
         loader_source_map: Some(&source_map),
+        ..Default::default()
     };
     let generated = codegen::javascript::generate_with_options(&program, &ctx, Target::Web, &options);
 
@@ -170,9 +223,11 @@ fn compile_web_detailed(
 #[allow(dead_code)]
 fn compile_web(entry_path: &str, output_path: &Path) -> Result<Vec<PathBuf>, String> {
     let project_root = resolve_project_root(entry_path);
-    compile_web_detailed(entry_path, &project_root, output_path, true).map_err(|(msg, _)| msg)
+    compile_web_detailed(entry_path, &project_root, output_path, true, false)
+        .map_err(|(msg, _)| msg)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_watcher(
     entry_path: String,
     project_root: PathBuf,
@@ -181,6 +236,7 @@ fn spawn_watcher(
     initial_txr: Vec<PathBuf>,
     reload_version: Arc<AtomicU64>,
     enable_sourcemap: bool,
+    wasm: bool,
 ) {
     thread::spawn(move || {
         let mut txr_paths = merge_txr_paths(&entry_watch, initial_txr);
@@ -202,6 +258,7 @@ fn spawn_watcher(
                     &project_root,
                     &output_path,
                     enable_sourcemap,
+                    wasm,
                 ) {
                     Ok(discovered) => {
                         txr_paths = merge_txr_paths(&entry_watch, discovered);
@@ -499,32 +556,38 @@ fn handle_connection(
 }
 
 pub fn run_dev_server(entry_path: &str, port: u16) -> Result<(), String> {
-    run_dev_server_with_options(entry_path, port, false)
+    run_dev_server_with_options(entry_path, port, false, false)
 }
 
 pub fn run_dev_server_with_options(
     entry_path: &str,
     port: u16,
     no_sourcemap: bool,
+    wasm: bool,
 ) -> Result<(), String> {
     let enable_sourcemap = !no_sourcemap;
     let project_root = resolve_project_root(entry_path);
     let output_path = resolve_output_path(entry_path, &project_root);
     let entry_watch = resolve_watch_path(&project_root, entry_path);
 
-    let initial_txr =
-        match compile_web_detailed(entry_path, &project_root, &output_path, enable_sourcemap) {
-            Ok(files) => {
-                println!("[trix dev] Compilado: {}", output_path.display());
-                let _ = io::stdout().flush();
-                files
-            }
-            Err((err, maybe_files)) => {
-                eprintln!("{err}");
-                let _ = io::stderr().flush();
-                maybe_files.unwrap_or_default()
-            }
-        };
+    let initial_txr = match compile_web_detailed(
+        entry_path,
+        &project_root,
+        &output_path,
+        enable_sourcemap,
+        wasm,
+    ) {
+        Ok(files) => {
+            println!("[trix dev] Compilado: {}", output_path.display());
+            let _ = io::stdout().flush();
+            files
+        }
+        Err((err, maybe_files)) => {
+            eprintln!("{err}");
+            let _ = io::stderr().flush();
+            maybe_files.unwrap_or_default()
+        }
+    };
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("Erro ao iniciar servidor em 127.0.0.1:{port}: {e}"))?;
@@ -538,6 +601,7 @@ pub fn run_dev_server_with_options(
         initial_txr,
         Arc::clone(&reload_version),
         enable_sourcemap,
+        wasm,
     );
 
     println!("Trix dev server rodando em http://127.0.0.1:{port}");

@@ -328,18 +328,19 @@ main(
 load:main()
 "#;
     let js = compile(src);
-    assert!(js.contains("const _math = {"));
+    assert!(!js.contains("const _math = {"));
     assert!(js.contains("const _text = {"));
     assert!(js.contains("const _json = {"));
     assert!(js.contains("const _file = {"));
-    assert!(js.contains("state.p = _math.pow(2, 3);"));
+    assert!(js.contains("state.p = Math.pow(2, 3);"));
     assert!(js.contains("state.up = _text.upper(\"trix\");"));
     assert!(js.contains("_list.push(state.cfg.tags, \"v06\");"));
     assert!(js.contains("state.raw = _json.stringify(state.cfg);"));
     assert!(js.contains(
         "state.loaded = _json.parse(state.content, { kind: \"struct\", name: \"Config\", fields: { name: { kind: \"text\" }, version: { kind: \"num\" }, tags: { kind: \"list\", item: { kind: \"text\" } } } });"
     ));
-    assert!(!js.contains("await _math."));
+    assert!(!js.contains("await Math."));
+    assert!(!js.contains("_math."));
     assert!(!js.contains("await _text."));
     assert!(!js.contains("await _json."));
     assert!(js.contains("await _file.write(\"/tmp/trix_cg.json\", state.raw, _ctrl.signal);"));

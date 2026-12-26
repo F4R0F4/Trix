@@ -4,6 +4,25 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.8.0] - 2026-12-26
+
+### Adicionado
+- **Acelerador WebAssembly v1 Opt-in (`crates/trix-wasm/` + flag `--wasm`, `SPEC.md`):**
+  - Novo crate **100% Rust zero-dep** (`trix-wasm`) no Cargo workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop", "crates/trix-wasm"]`), mantendo tanto `trix` quanto `trix-wasm` completamente livres de dependências externas.
+  - Compilador WebAssembly v1 próprio (`crates/trix-wasm/src/wasm_emit.rs` + `eligibility.rs` + `glue.rs`) que identifica automaticamente funções puras `fn` 100% escalares (`num`/`bool`, suportando aritmética, `%`, comparações, operadores lógicos, `if`/`else`, `while`, `for` numérico, `break`/`continue`, recursão direta/mútua e `math:*` escalares) e gera `<saida>.wasm` nativo com fallback transparente para JS nas demais funções (`text`, `list`, `map`, `struct`, `try`/`throw`).
+  - Integração ponta a ponta com `--wasm` em `trix build`, `trix run`, `trix dev` (servindo `.wasm` com `Content-Type: application/wasm` e `.mjs.map` com `application/json`), `trix desktop` e `trix package` (incluindo o artefato `.wasm` em `resources/dist/`).
+  - Benchmarks reais (`docs/BENCHMARKS.md`, mediana de 5 execuções): no raytracer 3D **`ray3d` (`240 × 135 × 20` frames)**, `trix --wasm` no Bun alcança **`28.45 ms` (`703.0 FPS`)** — **2.06×** mais rápido que Trix JS (`58.53 ms`), **2.30×** mais rápido que JS puro (`65.39 ms`), superando **LuaJIT** e **Go**, com `.wasm` de apenas **2.61 KB** e build em **2.04 ms**; em `fib(38)` no Node.js, **1.24×–1.26×** de ganho (`260.69 ms` vs `323.87 ms` JS).
+- **Otimizações no Codegen JS Padrão (`src/codegen/javascript.rs`):**
+  - Chamadas `math:*` simples emitidas diretamente como `Math.floor`, `Math.ceil`, `Math.round`, `Math.abs`, `Math.sqrt`, `Math.min`, `Math.max`, `Math.pow`, `Math.sin`, `Math.cos`, `Math.tan`, `Math.log` (eliminando overhead do wrapper `_math` e permitindo tree-shaking ainda menor).
+  - *Constant folding* de expressões aritméticas/lógicas literais em tempo de compilação.
+- **Testes e documentação:**
+  - **13 novos testes em `crates/trix-wasm`** (5 unitários + 8 integração executando `.wasm` real no Node.js) + 3 novos testes em `trix` — total do workspace: **249/249 testes** (`trix`: 194, `trix-lsp`: 20, `trix-desktop`: 22, `trix-wasm`: 13) com `RUSTFLAGS="-D warnings"` e `cargo clippy -p trix-wasm --all-targets --no-deps -- -D warnings` (0 warnings).
+  - Versão alinhada para `1.8.0` nas 4 crates do workspace (`trix-lang`, `trix-lsp`, `trix-desktop`, `trix-wasm`) e documentação sincronizada (`docs/BENCHMARKS.md`, `README.md`, `docs/REFERENCE.md`, `SPEC.md`).
+
+### Corrigido
+- **Sinal de `-0` em operador `%` no emissor WebAssembly (`crates/trix-wasm/src/wasm_emit.rs`):** preservado via `f64.copysign(0.0, a)` garantindo paridade estrita com IEEE 754 / JavaScript (`-0 % 2 === -0`, `-4 % 2 === -0`).
+- **Aliasing de scratch locals em `%` aninhado (`crates/trix-wasm/src/wasm_emit.rs`):** corrigido o reuso de locals temporários em expressões como `(a % b) % (c % d)`, evitando sobrescrita do dividendo/divisor externo durante a avaliação do lado direito.
+
 ## [1.7.1] - 2026-12-26
 
 ### Adicionado

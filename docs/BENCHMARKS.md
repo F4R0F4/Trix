@@ -1,9 +1,87 @@
-# Benchmarks da Trix (`v1.6.0`)
+# Benchmarks da Trix (`v1.8.0`)
 
-Comparativo de desempenho de CPU medindo a **Trix (`v1.6.0`)** em dois runtimes (**Bun** e **Node.js**) contra 11 linguagens/runtimes populares executados localmente na mesma máquina.
+Comparativo de desempenho de CPU medindo a **Trix (`v1.8.0` — modo JS otimizado e acelerador WebAssembly `--wasm`)** em dois runtimes (**Bun** e **Node.js**) contra linguagens/runtimes populares executados localmente na mesma máquina.
 
 > [!NOTE]
-> Estes resultados representam **microbenchmarks sintéticos de CPU** (recursão e laços aritméticos) em uma máquina local. O desempenho real varia conforme o tipo de carga (I/O, memória, strings, concorrência), versão do runtime e hardware.
+> Estes resultados representam **microbenchmarks sintéticos de CPU** (recursão, laços aritméticos e raytracing 3D em ponto flutuante) em uma máquina local. O desempenho real varia conforme o tipo de carga (I/O, memória, strings, concorrência), versão do runtime e hardware.
+
+---
+
+## v1.8.0 — Acelerador WebAssembly (`--wasm`)
+
+A partir da **`v1.8.0`**, a Trix introduz:
+1. **Otimizações no codegen JS padrão (`src/codegen/javascript.rs`):** chamadas `math:*` simples emitidas diretamente como `Math.floor`/`Math.sqrt`/`Math.abs`/`Math.min`/`Math.max`/etc. (sem wrapper `_math`) e *constant folding* de expressões aritméticas literais.
+2. **Acelerador WebAssembly v1 opt-in (`crates/trix-wasm`, flag `--wasm` em `trix build`, `trix run`, `trix dev` e `trix-desktop`):** compilador **100% Rust zero-dep** que compila funções puras escalares (`num`/`bool`) diretamente para `.wasm` nativo (com fallback transparente para JS em funções com `text`/`list`/`map`/`struct`/`try`/`throw`).
+
+### Metodologia (`v1.8.0`)
+
+- **Máquina:** `13th Gen Intel(R) Core(TM) i5-1335U`, Linux `x86_64` (Arch Linux)
+- **Runtimes:** `Bun 1.4.5`, `Node.js v26.15.0`, `gcc 16.2.1`, `g++ 16.2.1`, `rustc 1.100.1`, `go 1.27.5`, `LuaJIT 2.1`, `Python 3.14.10`
+- **Regras:** **mediana de 5 execuções** (Python 3 no `ray3d`: mediana de 3), validando saída exata em 100% das execuções:
+  1. **`fib(38)`** → `39088169`
+  2. **Primos ≤ `200.000`** (`isPrime` + `countPrimes` + `sumPrimes`, 100% escalar elegível a Wasm) → `17984 1709600813`
+  3. **`ray3d.txr`** (raytracer 3D com esferas, reflexão, iluminação difusa/especular e sombras — `240 × 135 × 20` frames) → `92454615`
+
+### Benchmark 1 — `fib(38)` (recursão escalar)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **197.89** | **1.01×** | **1.05×** |
+| Trix (JS opt, Bun 1.4.5) | 198.97 | 1.00× | 1.04× |
+| JS puro (Bun 1.4.5) | 207.81 | — | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **260.69** | **1.24×** | **1.26×** |
+| Trix (JS opt, Node.js v26.15.0) | 323.87 | 1.00× | 1.01× |
+| JS puro (Node.js v26.15.0) | 327.79 | — | 1.00× |
+
+### Benchmark 2 — Primos ≤ `200.000` (laços com módulo `%`)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| JS puro (Bun 1.4.5) | 30.78 | — | 1.00× |
+| Trix (JS opt, Bun 1.4.5) | 32.20 | 1.00× | 0.96× |
+| **Trix (`--wasm`, Bun 1.4.5)** | **36.15** | **0.89×** | **0.85×** |
+| Trix (JS opt, Node.js v26.15.0) | 50.86 | 1.00× | 1.10× |
+| JS puro (Node.js v26.15.0) | 55.78 | — | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **65.50** | **0.78×** | **0.85×** |
+
+> [!TIP]
+> **Por que `--wasm` é opt-in:** em cargas muito curtas (~30 ms) dominadas por resto inteiro (`n % d`), o WebAssembly v1 não possui instrução nativa `f64.rem` (emulando IEEE-754 via `a - trunc(a / b) * b`) além do custo fixo de leitura/instanciação do `.wasm` (~4–14 ms), enquanto os JITs V8/JSC especializam inteiros SMI em JS. Já em cargas intensivas de ponto flutuante (`ray3d`) ou recursão profunda (`fib(38)` no Node.js), `--wasm` entrega ganhos expressivos.
+
+### Benchmark 3 — `ray3d` (`240 × 135 × 20` frames, raytracer 3D em ponto flutuante)
+
+| # | Alvo / Runtime | Mediana (ms) | FPS | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | C (`gcc -O3`) | 17.06 | 1172.2 | — | — |
+| 2 | C++ (`g++ -O3`) | 21.36 | 936.4 | — | — |
+| 3 | Rust (`rustc -C opt-level=3`) | 27.47 | 728.1 | — | — |
+| 4 | **Trix (`--wasm`, Bun 1.4.5)** | **28.45** | **703.0** | **2.06×** | **2.30×** |
+| 5 | Go (`go build`) | 29.09 | 687.5 | — | — |
+| 6 | LuaJIT (`2.1`) | 58.52 | 341.8 | — | — |
+| 7 | Trix (JS opt, Bun 1.4.5) | 58.53 | 341.7 | 1.00× | 1.12× |
+| 8 | JS puro (Bun 1.4.5) | 65.39 | 305.9 | — | 1.00× |
+| 9 | **Trix (`--wasm`, Node.js v26.15.0)** | **66.06** | **302.8** | **1.21×** | **1.30×** |
+| 10 | Trix (JS opt, Node.js v26.15.0) | 80.25 | 249.2 | 1.00× | 1.07× |
+| 11 | JS puro (Node.js v26.15.0) | 86.20 | 232.0 | — | 1.00× |
+| 12 | Python 3 (`3.14.10`) | 945.01 | 21.2 | — | — |
+
+- Com `--wasm` no Bun, a **Trix (`28.45 ms` / `703.0 FPS`)** sobe para o **4º lugar geral**, superando **Go (`29.09 ms`)**, **LuaJIT (`58.52 ms`, 2.06×)**, **Trix JS (`58.53 ms`, 2.06×)**, **JS puro (`65.39 ms`, 2.30×)** e **Python 3 (`945.01 ms`, 33.2×)** — ficando a menos de 4% do **Rust `-O3` (`27.47 ms`)**.
+
+### Tempo de Build e Tamanho dos Artefatos (`--no-sourcemap`, mediana de 5 builds)
+
+| Benchmark | Modo | Build (ms) | `.mjs` | `.wasm` | Total |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `fib(38)` | JS opt | 0.87 | 742 B | — | 742 B |
+| `fib(38)` | **`--wasm`** | **1.53** | **899 B** | **84 B** | **983 B** |
+| `primes` | JS opt | 0.90 | 1700 B | — | 1.66 KB |
+| `primes` | **`--wasm`** | **1.62** | **1608 B** | **412 B** | **1.97 KB** |
+| `ray3d` | JS opt | 1.38 | 11288 B (11.02 KB) | — | 11.02 KB |
+| `ray3d` | **`--wasm`** | **2.04** | **4586 B (4.48 KB)** | **2672 B (2.61 KB)** | **7.09 KB (-36%)** |
+
+---
+
+## Histórico — Comparativo amplo (`v1.6.0`, 13 linguagens/runtimes)
+
+Comparativo original de CPU medindo a **Trix (`v1.6.0`)** em dois runtimes (**Bun** e **Node.js**) contra 11 linguagens/runtimes populares executados localmente na mesma máquina.
 
 ---
 

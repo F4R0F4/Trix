@@ -17,6 +17,8 @@ pub struct CodegenOptions<'a> {
     pub generated_file: Option<String>,
     pub output_dir: Option<PathBuf>,
     pub loader_source_map: Option<&'a crate::loader::SourceMap>,
+    pub wasm_bytes_base64: Option<String>,
+    pub wasm_functions: Option<HashMap<String, bool>>,
 }
 
 pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
@@ -37,7 +39,12 @@ pub fn generate_with_options<'a>(
     target: crate::Target,
     options: &CodegenOptions<'a>,
 ) -> GeneratedJs {
-    let usage = RuntimeUsage::scan(program);
+    let wasm_b64 = options
+        .wasm_bytes_base64
+        .as_deref()
+        .filter(|s| !s.is_empty());
+    let active_wasm_fns = wasm_b64.and(options.wasm_functions.as_ref());
+    let usage = RuntimeUsage::scan(program, active_wasm_fns);
     let generated_file = options
         .generated_file
         .clone()
@@ -85,6 +92,16 @@ pub fn generate_with_options<'a>(
     }
     if emitted_imports {
         writer.push_str("\n");
+    }
+
+    if let Some(b64) = wasm_b64 {
+        let escaped_b64 = escape_double_quoted(b64);
+        writer.push_str(&format!(
+            "const _wasmBytes = Uint8Array.from(atob(\"{escaped_b64}\"), (c) => c.charCodeAt(0));\n"
+        ));
+        writer.push_str(
+            "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes)).instance.exports;\n\n",
+        );
     }
 
     if !runtime_helpers.is_empty() {
@@ -164,6 +181,21 @@ pub fn generate_with_options<'a>(
     // Declaração das funções puras síncronas (`fn`)
     for item in &program.items {
         if let TopLevelItem::FnDef(f) = item {
+            if let Some(&returns_bool) = active_wasm_fns.and_then(|wf| wf.get(&f.name)) {
+                writer.mark(f.span);
+                if returns_bool {
+                    writer.push_str(&format!(
+                        "const _fn_{} = (..._a) => Boolean(_wasmExports.{}(..._a));\n\n",
+                        f.name, f.name
+                    ));
+                } else {
+                    writer.push_str(&format!(
+                        "const _fn_{} = _wasmExports.{};\n\n",
+                        f.name, f.name
+                    ));
+                }
+                continue;
+            }
             let mut locals = HashSet::new();
             let params_js = f
                 .params
@@ -549,7 +581,6 @@ struct RuntimeUsage {
     uses_console_read_key: bool,
     uses_list: bool,
     uses_map: bool,
-    uses_math: bool,
     uses_text: bool,
     uses_json: bool,
     uses_convert: bool,
@@ -561,7 +592,7 @@ struct RuntimeUsage {
 }
 
 impl RuntimeUsage {
-    fn scan(program: &Program) -> Self {
+    fn scan(program: &Program, wasm_functions: Option<&HashMap<String, bool>>) -> Self {
         let mut usage = Self::default();
         for item in &program.items {
             match item {
@@ -577,6 +608,9 @@ impl RuntimeUsage {
                     }
                 }
                 TopLevelItem::FnDef(f) => {
+                    if wasm_functions.is_some_and(|wf| wf.contains_key(&f.name)) {
+                        continue;
+                    }
                     for param in &f.params {
                         usage.scan_type(&param.var_type);
                     }
@@ -626,7 +660,6 @@ impl RuntimeUsage {
             }
             ("list", _) => self.uses_list = true,
             ("map", _) => self.uses_map = true,
-            ("math", _) => self.uses_math = true,
             ("text", _) => self.uses_text = true,
             ("json", _) => self.uses_json = true,
             ("convert", _) => self.uses_convert = true,
@@ -848,9 +881,6 @@ fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> (String, String)
     if usage.uses_map {
         parts.push(RUNTIME_MAP_JS.to_string());
     }
-    if usage.uses_math {
-        parts.push(RUNTIME_MATH_JS.to_string());
-    }
     if usage.uses_text {
         parts.push(RUNTIME_TEXT_JS.to_string());
     }
@@ -1049,6 +1079,15 @@ fn emit_call_expr(
     if let Some(ext) = ctx.symbols.externs.get(module) {
         let joined = emitted.join(", ");
         return format!("_ext_{}.{action}({joined})", ext.alias);
+    }
+    if module == "math"
+        && matches!(
+            action,
+            "sqrt" | "abs" | "floor" | "ceil" | "round" | "min" | "max" | "pow"
+        )
+    {
+        let joined = emitted.join(", ");
+        return format!("Math.{action}({joined})");
     }
     if module == "json" && action == "parse" {
         let raw_js = emitted.into_iter().next().unwrap_or_default();
@@ -1544,6 +1583,43 @@ fn emit_call_arg(
     }
 }
 
+fn eval_const_num(expr: &Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Number(n) => n.is_finite().then_some(*n),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            let val = -eval_const_num(inner)?;
+            val.is_finite().then_some(val)
+        }
+        ExprKind::Binary { left, op, right } => {
+            let l = eval_const_num(left)?;
+            let r = eval_const_num(right)?;
+            let val = match op {
+                BinOp::Add => l + r,
+                BinOp::Sub => l - r,
+                BinOp::Mul => l * r,
+                BinOp::Div => l / r,
+                BinOp::Mod => l % r,
+                _ => return None,
+            };
+            val.is_finite().then_some(val)
+        }
+        _ => None,
+    }
+}
+
+fn format_folded_num(n: f64) -> String {
+    if n == 0.0 && n.is_sign_negative() {
+        "(-0)".to_string()
+    } else if n < 0.0 {
+        format!("({n})")
+    } else {
+        n.to_string()
+    }
+}
+
 fn emit_expr(
     expr: &Expr,
     locals: &HashSet<String>,
@@ -1551,6 +1627,17 @@ fn emit_expr(
     ctx: &SemanticContext,
     in_block: bool,
 ) -> String {
+    if matches!(
+        &expr.kind,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            ..
+        } | ExprKind::Binary { .. }
+    ) {
+        if let Some(val) = eval_const_num(expr) {
+            return format_folded_num(val);
+        }
+    }
     match &expr.kind {
         ExprKind::Number(n) => n.to_string(),
         ExprKind::StringLit(s) => format!("\"{}\"", escape_double_quoted(s)),
@@ -1890,17 +1977,6 @@ const RUNTIME_MAP_JS: &str = r#"const _map = {
   getOr(m, k, fallback) { return m.has(k) ? m.get(k) : fallback; },
   keys(m) { return Array.from(m.keys()); },
   values(m) { return Array.from(m.values()); },
-};"#;
-
-const RUNTIME_MATH_JS: &str = r#"const _math = {
-  abs(x) { return Math.abs(x); },
-  floor(x) { return Math.floor(x); },
-  ceil(x) { return Math.ceil(x); },
-  round(x) { return Math.round(x); },
-  sqrt(x) { return Math.sqrt(x); },
-  min(a, b) { return Math.min(a, b); },
-  max(a, b) { return Math.max(a, b); },
-  pow(base, exp) { return Math.pow(base, exp); },
 };"#;
 
 const RUNTIME_TEXT_JS: &str = r#"const _text = {
@@ -2278,6 +2354,7 @@ mod tests {
             generated_file: Some("app.mjs".to_string()),
             output_dir: Some(PathBuf::from("/proj/dist")),
             loader_source_map: Some(&sm),
+            ..Default::default()
         };
         let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
         assert!(generated.code.ends_with("\n//# sourceMappingURL=app.mjs.map\n"));
@@ -2325,6 +2402,7 @@ load:main()
             generated_file: Some("app.mjs".to_string()),
             output_dir: Some(PathBuf::from("/proj/dist")),
             loader_source_map: Some(&sm),
+            ..Default::default()
         };
         let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
         let code = &generated.code;
@@ -2395,6 +2473,7 @@ load:main()
             generated_file: Some("main.mjs".to_string()),
             output_dir: Some(PathBuf::from("/proj/dist")),
             loader_source_map: Some(&sm),
+            ..Default::default()
         };
         let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
         assert!(generated
@@ -2403,5 +2482,257 @@ load:main()
         let map = generated.source_map.unwrap();
         assert!(map.contains("\"../src/lib/lib.txr\""));
         assert!(map.contains("\"../src/main.txr\""));
+    }
+
+    #[test]
+    fn emits_direct_math_calls_without_runtime_wrapper() {
+        let src = r#"
+vars(
+  num: x, y, r1, r2, r3, r4, r5, r6, r7, r8
+)
+main(
+  attribute:x = 9
+  attribute:y = 2
+  attribute:r1 = math:sqrt(x)
+  attribute:r2 = math:abs(x)
+  attribute:r3 = math:floor(x)
+  attribute:r4 = math:ceil(x)
+  attribute:r5 = math:round(x)
+  attribute:r6 = math:min(x, y)
+  attribute:r7 = math:max(x, y)
+  attribute:r8 = math:pow(x, y)
+)
+load:main()
+"#;
+        let (program, ctx, _) = compile_src(src);
+        let js = generate(&program, &ctx);
+        assert!(!js.contains("_math"), "não deve conter `_math`:\n{js}");
+        assert!(js.contains("Math.sqrt(state.x)"));
+        assert!(js.contains("Math.abs(state.x)"));
+        assert!(js.contains("Math.floor(state.x)"));
+        assert!(js.contains("Math.ceil(state.x)"));
+        assert!(js.contains("Math.round(state.x)"));
+        assert!(js.contains("Math.min(state.x, state.y)"));
+        assert!(js.contains("Math.max(state.x, state.y)"));
+        assert!(js.contains("Math.pow(state.x, state.y)"));
+    }
+
+    #[test]
+    fn constant_folds_safe_finite_numeric_expressions_and_preserves_edge_cases() {
+        let src = r#"
+vars(
+  num: a, b, c, d, e, f, g, h
+)
+main(
+  attribute:a = 2 + 3
+  attribute:b = (2 + 3) * 4
+  attribute:c = -2 * 3
+  attribute:d = 0 * -1
+  attribute:e = 1 / 0
+  attribute:f = -1 / 0
+  attribute:g = 0 / 0
+  attribute:h = 10 % 0
+)
+load:main()
+"#;
+        let (program, ctx, _) = compile_src(src);
+        let js = generate(&program, &ctx);
+        assert!(js.contains("state.a = 5;"), "esperava `2 + 3` -> `5`:\n{js}");
+        assert!(
+            js.contains("state.b = 20;"),
+            "esperava `(2 + 3) * 4` -> `20`:\n{js}"
+        );
+        assert!(
+            js.contains("state.c = (-6);"),
+            "esperava `-2 * 3` -> `(-6)`:\n{js}"
+        );
+        assert!(
+            js.contains("state.d = (-0);"),
+            "esperava `0 * -1` -> `(-0)` preservando sinal:\n{js}"
+        );
+        assert!(
+            js.contains("state.e = (1 / 0);"),
+            "não deve dobrar `1 / 0`:\n{js}"
+        );
+        assert!(
+            js.contains("state.f = ((-1) / 0);"),
+            "não deve dobrar `-1 / 0`:\n{js}"
+        );
+        assert!(
+            js.contains("state.g = (0 / 0);"),
+            "não deve dobrar `0 / 0`:\n{js}"
+        );
+        assert!(
+            js.contains("state.h = (10 % 0);"),
+            "não deve dobrar `10 % 0`:\n{js}"
+        );
+        assert!(!js.contains("Infinity"), "não deve emitir `Infinity`:\n{js}");
+        assert!(!js.contains("NaN"), "não deve emitir `NaN`:\n{js}");
+
+        // Overflow (1e308 * 10 -> Infinity) via AST direta
+        let span = Span { start: 0, end: 0 };
+        let overflow_expr = Expr {
+            kind: ExprKind::Binary {
+                left: Box::new(Expr {
+                    kind: ExprKind::Number(1e308),
+                    span,
+                }),
+                op: BinOp::Mul,
+                right: Box::new(Expr {
+                    kind: ExprKind::Number(10.0),
+                    span,
+                }),
+            },
+            span,
+        };
+        assert!(eval_const_num(&overflow_expr).is_none());
+        let overflow_js = emit_expr(
+            &overflow_expr,
+            &HashSet::new(),
+            &HashSet::new(),
+            &ctx,
+            false,
+        );
+        assert!(
+            overflow_js.contains(" * 10)"),
+            "esperava expressão binária preservada: {overflow_js}"
+        );
+        assert!(!overflow_js.contains("Infinity"));
+    }
+
+    fn decode_vlq_first_mapping_per_line(mappings: &str) -> Vec<(usize, usize)> {
+        fn b64_val(b: u8) -> Option<i64> {
+            match b {
+                b'A'..=b'Z' => Some((b - b'A') as i64),
+                b'a'..=b'z' => Some((b - b'a' + 26) as i64),
+                b'0'..=b'9' => Some((b - b'0' + 52) as i64),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        }
+        let mut out = Vec::new();
+        let mut orig_line: i64 = 0;
+        let mut _gen_col: i64 = 0;
+        let mut _src_idx: i64 = 0;
+        let mut _orig_col: i64 = 0;
+        for (gen_line, line_str) in mappings.split(';').enumerate() {
+            _gen_col = 0;
+            for (seg_idx, seg) in line_str.split(',').enumerate() {
+                if seg.is_empty() {
+                    continue;
+                }
+                let bytes = seg.as_bytes();
+                let mut pos = 0usize;
+                let mut fields = Vec::new();
+                while pos < bytes.len() {
+                    let mut result: i64 = 0;
+                    let mut shift = 0;
+                    loop {
+                        let digit = b64_val(bytes[pos]).unwrap();
+                        pos += 1;
+                        result |= (digit & 31) << shift;
+                        shift += 5;
+                        if (digit & 32) == 0 {
+                            break;
+                        }
+                    }
+                    let signed = if (result & 1) == 1 {
+                        -(result >> 1)
+                    } else {
+                        result >> 1
+                    };
+                    fields.push(signed);
+                }
+                _gen_col += fields[0];
+                if fields.len() >= 4 {
+                    _src_idx += fields[1];
+                    orig_line += fields[2];
+                    _orig_col += fields[3];
+                    if seg_idx == 0 {
+                        out.push((gen_line, orig_line as usize));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn wasm_integration_uses_atob_delegates_fns_treeshakes_and_keeps_sourcemap_lines_exact() {
+        let src = "\
+fn add(num: a, num: b) -> num (
+  return a + b
+)
+fn isPos(num: x) -> bool (
+  return x > 0
+)
+fn onlyText(text: s) -> text (
+  return text:upper(s)
+)
+main(
+  vars(num: r)
+  attribute:r = add(2, 3)
+)
+load:main()
+";
+        let (program, ctx, sm) = compile_src(src);
+        let mut wasm_fns = HashMap::new();
+        wasm_fns.insert("add".to_string(), false);
+        wasm_fns.insert("isPos".to_string(), true);
+        wasm_fns.insert("onlyText".to_string(), false);
+
+        let opts = CodegenOptions {
+            source_map: true,
+            generated_file: Some("app.mjs".to_string()),
+            output_dir: Some(PathBuf::from("/proj/dist")),
+            loader_source_map: Some(&sm),
+            wasm_bytes_base64: Some("AGFzbQEAAAA=".to_string()),
+            wasm_functions: Some(wasm_fns),
+        };
+        let generated = generate_with_options(&program, &ctx, crate::Target::Web, &opts);
+        let code = &generated.code;
+
+        assert!(code.contains(
+            "const _wasmBytes = Uint8Array.from(atob(\"AGFzbQEAAAA=\"), (c) => c.charCodeAt(0));"
+        ));
+        assert!(code.contains(
+            "const _wasmExports = (await WebAssembly.instantiate(_wasmBytes)).instance.exports;"
+        ));
+        assert!(!code.contains("Buffer.from"));
+        assert!(!code.contains("node:"));
+
+        assert!(code.contains("const _fn_add = _wasmExports.add;"));
+        assert!(code.contains("const _fn_isPos = (..._a) => Boolean(_wasmExports.isPos(..._a));"));
+        assert!(!code.contains("function _fn_add("));
+        assert!(!code.contains("function _fn_isPos("));
+        assert!(!code.contains("const _text = {"));
+        assert!(code.contains("export { state, _fn_add as add, _fn_isPos as isPos, _fn_onlyText as onlyText };"));
+
+        // Verifica que os mappings do Source Map v3 apontam para as linhas exatas após inserir o loader Wasm
+        let map_json = generated.source_map.expect("source map esperado");
+        let mappings_key = "\"mappings\":\"";
+        let start = map_json.find(mappings_key).unwrap() + mappings_key.len();
+        let end = start + map_json[start..].find('"').unwrap();
+        let pairs = decode_vlq_first_mapping_per_line(&map_json[start..end]);
+
+        let gen_line_of = |needle: &str| {
+            code.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("linha não encontrada: {needle}"))
+        };
+        let src_line_of = |needle: &str| {
+            src.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("linha fonte não encontrada: {needle}"))
+        };
+
+        assert!(pairs.contains(&(gen_line_of("const _fn_add ="), src_line_of("fn add("))));
+        assert!(pairs.contains(&(gen_line_of("const _fn_isPos ="), src_line_of("fn isPos("))));
+        assert!(pairs.contains(&(gen_line_of("async function _block_main("), src_line_of("main("))));
+        assert!(pairs.contains(&(
+            gen_line_of("_local_r = _fn_add(2, 3);"),
+            src_line_of("attribute:r = add(2, 3)")
+        )));
     }
 }

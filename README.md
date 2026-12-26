@@ -11,7 +11,16 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.7.1`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.8.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `--wasm`, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+
+## Destaques da v1.8.0
+
+- **Acelerador WebAssembly v1 Opt-in (`crates/trix-wasm` + flag `--wasm`):**
+  - Novo crate **100% Rust zero-dep** (`trix-wasm`) no Cargo workspace que compila automaticamente funções puras `fn` escalares (`num`/`bool`) para um módulo WebAssembly v1 enxuto (`<saida>.wasm`), mantendo fallback transparente para JS nas demais funções (`text`, `list`, `map`, `struct`, `try`/`throw`).
+  - Integrado nativamente em `trix build --wasm`, `trix run --wasm`, `trix dev --wasm` (com MIME `application/wasm`), `trix desktop --wasm` e `trix package --wasm`.
+  - No benchmark 3D **`ray3d` (`240 × 135 × 20` frames)**, `trix --wasm` no Bun atinge **`28.45 ms` (`703.0 FPS`)** — **2.06×** sobre Trix JS, **2.30×** sobre JS puro, superando **LuaJIT** e **Go** com build de apenas **2.04 ms** e `.wasm` de **2.61 KB**.
+- **Otimizações no Codegen JS Padrão (`src/codegen/javascript.rs`):**
+  - Emissão direta de `Math.floor`/`Math.sqrt`/`Math.abs`/`Math.min`/`Math.max`/etc. (eliminando overhead do wrapper `_math` em chamadas puras) e *constant folding* de expressões aritméticas literais.
 
 ## Destaques da v1.7.1
 
@@ -92,13 +101,15 @@
 |---|---|---|---|
 | **[`trix-lang`](https://crates.io/crates/trix-lang)** (binário `trix`) | **Sim (base)** | Compilador principal (`.txr` → `.mjs`), `trix run`, `trix build`, `trix check`, `trix fmt` e `trix dev`. Zero dependências externas. | `cargo install trix-lang` |
 | **[`trix-lsp`](https://crates.io/crates/trix-lsp)** | Opcional (IDE) | Servidor Language Server Protocol (LSP) que dá autocomplete, hover, go-to-definition e diagnósticos em tempo real ao digitar no editor. | `cargo install trix-lsp` |
-| **[`trix-desktop`](https://crates.io/crates/trix-desktop)** | Opcional (Desktop) | Casca desktop nativa com WebView (`tao` + `wry`) para rodar apps `.txr` em janela nativa via `trix desktop` (no Linux requer `webkit2gtk-4.1` / `gtk3`). | `cargo install trix-desktop` |
+| **[`trix-desktop`](https://crates.io/crates/trix-desktop)** | Opcional (Desktop) | Casca desktop nativa com WebView (`tao` + `wry`) para rodar apps `.txr` em janela nativa via `trix desktop` e empacotar com `trix package` (no Linux requer `webkit2gtk-4.1` / `gtk3`). | `cargo install trix-desktop` |
+| **[`trix-wasm`](https://crates.io/crates/trix-wasm)** | Opcional (Performance) | Acelerador WebAssembly v1 100% Rust zero-dep que compila funções puras `fn` escalares (`num`/`bool`) para `.wasm` ao usar `--wasm`. | `cargo install trix-wasm` |
 | **Extensão VS Code (`f4r0f4.trix-lang`)** | Opcional (VS Code / Forks) | Syntax highlighting, ícone `.txr`, snippets, formatação e cliente LSP automático (usa `trix-lsp` se instalado, ou faz fallback para `trix`). | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) · [Open VSX](https://open-vsx.org/extension/f4r0f4/trix-lang) |
 
 **Qual instalar?**
 - **Só compilar e rodar `.txr` (CLI / Web):** apenas `cargo install trix-lang`.
 - **Programar no VS Code com experiência completa:** `trix-lang` + `trix-lsp` + extensão `f4r0f4.trix-lang`.
 - **Criar apps desktop nativos (`trix desktop`):** adicionar `cargo install trix-desktop`.
+- **Aceleração WebAssembly (`--wasm`):** adicionar `cargo install trix-wasm`.
 
 ### Requisitos
 
@@ -106,10 +117,11 @@
 - [Node.js](https://nodejs.org/) (v18+ recomendado, ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
 
 ```bash
-# Instalar direto do crates.io (instala o binário `trix` e os opcionais `trix-lsp` / `trix-desktop`)
+# Instalar direto do crates.io (instala o binário `trix` e os opcionais `trix-lsp` / `trix-desktop` / `trix-wasm`)
 cargo install trix-lang
 cargo install trix-lsp
 cargo install trix-desktop
+cargo install trix-wasm
 
 # Ou compilar do código-fonte (workspace completo em modo release)
 cargo build --workspace --release
@@ -125,10 +137,11 @@ RUSTFLAGS="-D warnings" cargo test --workspace
 cargo run -- --version
 cargo run -- --help
 
-# Compilar (gera dist/<nome>.mjs por padrão; suporta --target=node | --target=web)
+# Compilar (gera dist/<nome>.mjs por padrão; suporta --target=node | --target=web | --wasm | --no-sourcemap)
 cargo run -- build examples/v07_multi/main.txr
 cargo run -- build examples/calc.txr dist/meu_calc.mjs
 cargo run -- build examples/web_demo/app.txr examples/web_demo/dist/app.mjs --target=web
+cargo run -- build examples/v03_demo.txr dist/v03_demo.mjs --wasm
 # Alias retrocompatível:
 cargo run -- examples/calc.txr
 
@@ -142,8 +155,8 @@ cargo run -- desktop examples/desktop_demo/app.txr --title "Trix Desktop Demo" -
 cargo run -- package examples/modal_demo/app.txr --name "Trix Modal Demo" --title "Trix Modal Demo" --out ./dist-pkg --target dir
 cargo run -- package examples/modal_demo/app.txr --name "Trix Modal Demo" --title "Trix Modal Demo" --out ./dist-pkg --target appimage
 
-# Servidor dev com --target=web e live reload (padrão: porta 3000)
-cargo run -- dev examples/web_demo/app.txr --port 3000
+# Servidor dev com --target=web e live reload (padrão: porta 3000; aceita --wasm)
+cargo run -- dev examples/web_demo/app.txr --port 3000 --wasm
 
 # Validar sem gerar .mjs (texto ou JSON estruturado, opcionalmente com --target=web)
 cargo run -- check examples/v07_multi/main.txr
@@ -262,30 +275,32 @@ trix run examples/task_manager/main.txr
 
 ## Performance / Benchmarks
 
-Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 3 execuções, `fib(38)` + primos até `200.000`):
+Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 5 execuções na `v1.8.0`):
 
-- **Zero overhead sobre JS puro:** funções puras `fn` compilam para JS síncrono monomórfico com tree-shaking do runtime (`v1.3.0`).
-- **Build instantâneo:** **~2–5 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
-- **~12×–17× mais rápida que Python 3.14** (Node.js / Bun), ~5× sobre Lua 5.5 e ~30×–42× sobre Perl 5.44.
+- **Acelerador WebAssembly (`--wasm`):** no raytracer 3D **`ray3d` (`240 × 135 × 20` frames)**, `Trix --wasm` no Bun alcança **`28.45 ms` (`703.0 FPS`)** — **2.06×** sobre Trix JS, **2.30×** sobre JS puro no Bun, **2.06×** sobre LuaJIT e à frente de **Go (`29.09 ms`)**, com `.wasm` de apenas **2.61 KB** e build em **2.04 ms**.
+- **Zero overhead sobre JS puro (e mais rápida com codegen otimizado):** chamadas diretas `Math.*`, *constant folding* e tree-shaking do runtime (`v1.3.0`–`v1.8.0`).
+- **Build instantâneo:** **0.87–2.04 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
 
-| Linguagem / Runtime | `fib(38)` (ms) | Primos ≤ 200k (ms) | Total (ms) | Build (ms) | vs Trix (Node.js) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| C (`gcc -O3`) | 44.52 | 11.80 | 56.32 | 190.03 | 0.16x |
-| Rust (`rustc -C opt-level=3`) | 96.73 | 12.10 | 108.84 | 316.99 | 0.30x |
-| Go (`go build`) | 169.99 | 21.94 | 191.94 | 2989.89 | 0.53x |
-| LuaJIT (`2.1`) | 213.99 | 13.34 | 227.33 | — | 0.63x |
-| JavaScript (`Bun 1.4.5`) | 229.68 | 20.14 | 249.81 | — | 0.69x |
-| **Trix (`Bun 1.4.5`)** | **237.04** | **20.15** | **257.19** | **5.26** | **0.71x** |
-| **Trix (`Node.js v26.15.0`)** | **321.68** | **41.40** | **363.08** | **2.24** | **1.00x** |
-| Lua (`5.5.1`) | 1831.33 | 94.23 | 1925.56 | — | 5.30x |
-| Python 3 (`3.14.10`) | 3897.55 | 404.78 | 4302.33 | — | 11.85x |
-| Perl (`5.44.0`) | 10652.37 | 258.88 | 10911.25 | — | 30.05x |
+| Alvo / Runtime | `ray3d` (ms) | `ray3d` FPS | `fib(38)` (ms) | Build (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| C (`gcc -O3`) | 17.06 | 1172.2 | — | — |
+| C++ (`g++ -O3`) | 21.36 | 936.4 | — | — |
+| Rust (`rustc -C opt-level=3`) | 27.47 | 728.1 | — | — |
+| **Trix (`--wasm`, Bun 1.4.5)** | **28.45** | **703.0** | **197.89** | **1.53–2.04** |
+| Go (`go build`) | 29.09 | 687.5 | — | — |
+| LuaJIT (`2.1`) | 58.52 | 341.8 | — | — |
+| Trix (JS opt, Bun 1.4.5) | 58.53 | 341.7 | 198.97 | 0.87–1.38 |
+| JS puro (Bun 1.4.5) | 65.39 | 305.9 | 207.81 | — |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **66.06** | **302.8** | **260.69** | **1.53–2.04** |
+| Trix (JS opt, Node.js v26.15.0) | 80.25 | 249.2 | 323.87 | 0.87–1.38 |
+| JS puro (Node.js v26.15.0) | 86.20 | 232.0 | 327.79 | — |
+| Python 3 (`3.14.10`) | 945.01 | 21.2 | — | — |
 
-> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabela completa (13 alvos), versões exatas e código `.txr` em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
+> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabelas completas (`fib(38)`, primos ≤ `200.000`, `ray3d`, tamanhos `.wasm`/`.mjs` e comparativo amplo com 13 alvos) em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.6.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.8.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Benchmarks de velocidade:** [docs/BENCHMARKS.md](./docs/BENCHMARKS.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)

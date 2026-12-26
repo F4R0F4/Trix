@@ -1,6 +1,6 @@
-# Trix `v1.7.1` — Referência Rápida da Linguagem
+# Trix `v1.8.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.7.1` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.8.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -306,13 +306,13 @@ try (
 
 | Comando | Ação |
 | --- | --- |
-| `trix build <arq.txr> [saida.mjs] [--target=node\|--target=web] [--no-sourcemap]` | Compila (com imports, tree-shaking e Source Map v3 `.mjs.map`) para bundle único (padrão `dist/<stem>.mjs`, alvo padrão `node`) |
-| `trix <arq.txr> [saida.mjs] [--target=node\|--target=web] [--no-sourcemap]` | Alias retrocompatível para `trix build` |
-| `trix run <arq.txr> [saida.mjs] [--no-sourcemap]` | Compila (`--target=node`) e executa via `node --enable-source-maps` (fallback `bun`), herdando `stdio` |
-| `trix dev <arq.txr> [--port <n>] [--no-sourcemap]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, emissão de `.mjs.map`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
+| `trix build <arq.txr> [saida.mjs] [--target=node\|--target=web] [--wasm] [--no-sourcemap]` | Compila (com imports, tree-shaking, Source Map v3 `.mjs.map` e acelerador `.wasm` opcional) para bundle único (padrão `dist/<stem>.mjs`, alvo padrão `node`) |
+| `trix <arq.txr> [saida.mjs] [--target=node\|--target=web] [--wasm] [--no-sourcemap]` | Alias retrocompatível para `trix build` |
+| `trix run <arq.txr> [saida.mjs] [--wasm] [--no-sourcemap]` | Compila (`--target=node`, opcionalmente com `--wasm`) e executa via `node --enable-source-maps` (fallback `bun`), herdando `stdio` |
+| `trix dev <arq.txr> [--port <n>] [--wasm] [--no-sourcemap]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, emissão de `.mjs.map` (e `.wasm` com MIME `application/wasm` quando `--wasm`), watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
 | `trix lsp` | Inicia o servidor LSP oficial (`trix-lsp`, localizado ao lado de `trix` ou no `PATH`) via `stdio` |
-| `trix desktop <arq.txr> [--title "..."] [--width 1024] [--height 720]` | Abre o app em janela desktop nativa (`trix-desktop`) via WebView com protocolo `trix://` e ponte IPC `window.trixDesktop` |
-| `trix package <arq.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage\|dir]` | Empacota o projeto como aplicativo desktop nativo distribuível (`--target dir` ou `.AppDir`/`.AppImage` no Linux, via `trix-desktop --package`) |
+| `trix desktop <arq.txr> [--title "..."] [--width 1024] [--height 720] [--wasm]` | Abre o app em janela desktop nativa (`trix-desktop`) via WebView com protocolo `trix://` e ponte IPC `window.trixDesktop` |
+| `trix package <arq.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage\|dir] [--wasm]` | Empacota o projeto como aplicativo desktop nativo distribuível (`--target dir` ou `.AppDir`/`.AppImage` no Linux, via `trix-desktop --package`) |
 | `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
 | `trix check --json [--target=node\|--target=web] <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
@@ -323,9 +323,15 @@ try (
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
 
-### Arquitetura Workspace, Language Server `trix-lsp`, Desktop Nativo e Empacotamento (`v1.4.0`–`v1.7.1`)
+### Arquitetura Workspace, Acelerador WebAssembly (`trix-wasm`), LSP, Desktop e Empacotamento (`v1.4.0`–`v1.8.0`)
 
-- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop"]`. O compilador `trix` na raiz permanece **100% livre de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`).
+- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop", "crates/trix-wasm"]`. O compilador `trix` na raiz e o acelerador `crates/trix-wasm` permanecem **100% livres de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`).
+- **Acelerador WebAssembly v1 Opt-in (`--wasm` / `crates/trix-wasm`, `v1.8.0`):**
+  - Compilador WebAssembly v1 em Rust puro (zero deps) que analisa funções puras `fn` da AST e compila automaticamente todas as funções 100% escalares (`num`/`bool`, incluindo aritmética, `%` com preservação de `-0`, `if`/`else`, `while`, `for` numérico, `break`/`continue`, recursão e `math:*` escalares) para `<saida>.wasm`, preservando fallback transparente para JS nas demais funções (`text`, `list`, `map`, `struct`, `try`/`throw`).
+  - O `.mjs` gerado instancia o módulo `.wasm` uma única vez no topo (`node:fs` em `--target=node`, `fetch(new URL(..., import.meta.url))` em `--target=web`) e delega cada função acelerada diretamente para `_wasm.<fn>`.
+  - Disponível em `trix build --wasm`, `trix run --wasm`, `trix dev --wasm` (servindo `.wasm` com `Content-Type: application/wasm`), `trix desktop --wasm` e `trix package --wasm` (incluindo `.wasm` em `resources/dist/`).
+- **Otimizações no Codegen JS Padrão (`v1.8.0`):**
+  - Chamadas `math:*` simples são emitidas diretamente como `Math.floor`, `Math.ceil`, `Math.round`, `Math.abs`, `Math.sqrt`, `Math.min`, `Math.max`, `Math.pow`, `Math.sin`, `Math.cos`, `Math.tan`, `Math.log` (sem passar por wrapper `_math`), e expressões aritméticas/lógicas com literais passam por *constant folding* em tempo de compilação.
 - **Empacotamento Nativo (`trix package`, `v1.7.1`):**
   - Delega para `trix-desktop --package ...`, compilando `<arq.txr>` em `--target=web` (com rebase de `extern` relativo e Source Map v3) e copiando `index.html`, `dist/*.mjs(.map)` e assets estáticos para `resources/` (excluindo `.txr`, `.git/`, `target/`, `node_modules/` e `--out`).
   - `--target dir` gera uma pasta portável `<out>/<slug>/` com executável `<slug>`, `trix-app.json`, `resources/` e `trix-icon.png`.

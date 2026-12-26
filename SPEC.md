@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.7.1`)
+# Trix Language Specification (`v1.8.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -821,20 +821,20 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.7.1`)
+## 8. Convenções para o Compilador (`v1.8.0`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.7.1`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.8.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (`trix-lang`, raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP, `crates/trix-desktop` para a casca desktop nativa com WebView e `crates/trix-wasm` para o acelerador WebAssembly opt-in).
 - **Palavras reservadas (34):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `extern`, `async`, `load`, `kill`, `true`, `false`. (`as` é contextual dentro de `extern`; `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
-- **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web) + Source Map v3`.
-- **Fora de escopo na v1.7.1 (planejado para `v1.8.0`):** backend WebAssembly opcional (`crates/trix-wasm`) para acelerar `fn` puras.
+- **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web) + Source Map v3 [+ opcional WebAssembly v1 para fn puras via --wasm]`.
+- **Fora de escopo na v1.8.0 (planejado para `v1.9+`):** memória linear Wasm para `list<num>` / `struct` e instruções SIMD.
 
-## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop, Empacotamento e Diagnósticos (`v1.7.1`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop, Empacotamento, Wasm e Diagnósticos (`v1.8.0`)
 
 ### 9.1 Comandos da CLI
-- `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...] [--no-sourcemap]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`) e gera `<stem>.mjs.map` (salvo com `--no-sourcemap`).
-- `trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]`: compila e executa o bundle no Node.js com `--enable-source-maps` (fallback para Bun), propagando `stdio` e exit code.
-- `trix dev <arquivo.txr> [--port 3000] [--no-sourcemap]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto (incluindo `.mjs.map`), monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
+- `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap] [--wasm]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...] [--no-sourcemap] [--wasm]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`), gera `<stem>.mjs.map` (salvo com `--no-sourcemap`) e, com `--wasm`, acelera `fn` puras escalares via WebAssembly v1 (`crates/trix-wasm`).
+- `trix run <arquivo.txr> [saida.mjs] [--no-sourcemap] [--wasm]`: compila e executa o bundle no Node.js com `--enable-source-maps` (fallback para Bun), propagando `stdio` e exit code.
+- `trix dev <arquivo.txr> [--port 3000] [--no-sourcemap] [--wasm]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto (incluindo `.mjs.map` e `.wasm`), monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
 - `trix lsp`: delega execução com `stdio` herdado para o binário `trix-lsp` (Language Server Protocol).
 - `trix desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]`: delega execução para o binário `trix-desktop` (casca desktop nativa com WebView sem servidor TCP).
 - `trix package <arquivo.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]`: delega para `trix-desktop --package ...` gerando um aplicativo distribuível autocontido (`--target dir` ou `.AppDir` / `.AppImage` no Linux).
@@ -930,3 +930,20 @@ Transforma qualquer projeto Trix (`--target=web` + assets estáticos) em um apli
   - Se `appimagetool` estiver instalado no `PATH`, executa automaticamente para gerar `<out>/<slug>.AppImage`; caso contrário, mantém o `AppDir` pronto e imprime a instrução exata para gerar o `.AppImage`.
 - **Distribuição multiplataforma via CI (`.github/workflows/package.yml`):**
   - Matriz `ubuntu-latest` (`.AppImage`), `windows-latest` (`.msi`) e `macos-latest` (`.dmg`) disparada em tags `v*` e `workflow_dispatch`.
+
+### 9.7 Acelerador WebAssembly Opt-in (`crates/trix-wasm` / `--wasm`) (`v1.8.0`)
+Compila automaticamente as funções `fn` puras escalares do `.txr` para um módulo binário **WebAssembly v1** em Rust puro (sem `wasm-bindgen`, `rustc` ou `emscripten` no ambiente do usuário), mantendo o compilador principal `trix` com zero dependências externas:
+
+- **Crate isolada zero-dep (`crates/trix-wasm`):**
+  - Novo membro do workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop", "crates/trix-wasm"]`), com `[dependencies]` contendo apenas `trix = { package = "trix-lang", version = "1.8.0", path = "../.." }`.
+  - Emissor binário WebAssembly v1 (`\0asm\x01\0\0\0`) em Rust puro cobrindo seções `Type`, `Function`, `Export` e `Code`, codificação LEB128 (signed/unsigned) e IEEE 754 `f64`.
+- **Mapeamento de tipos e subconjunto acelerado:**
+  - `num -> f64`, `bool -> i32`.
+  - Operações: aritmética (`+`, `-`, `*`, `/`, `%` exato JS via `a - f64.trunc(a / b) * b`), unário `-`, comparações (`==`, `!=`, `<`, `<=`, `>`, `>=`), lógicas com curto-circuito (`and`, `or`, `not`), `if`/`else if`/`else`, `while`, `for (i in a..b)` numérico (preservando incremento em `continue`), `break`/`continue`, `vars(...)` locais, `return`, chamadas diretas/recursivas entre `fn` Wasm e intrínsecos `math:` (`sqrt`, `abs`, `floor`, `ceil`, `min`, `max`).
+- **Fallback automático seguro (análise de ponto fixo):**
+  - Qualquer `fn` que utilize tipos não-escalares (`text`, `list`, `map`, `struct`), `try`/`catch`/`throw`, `json:`, `convert:` ou chame outra `fn` não elegível permanece automaticamente no fallback JavaScript sem quebrar a compilação.
+- **Integração transparente com `.mjs` (`--wasm`):**
+  - O binário `trix-wasm` (invocado via `trix build|run|dev --wasm`) gera `<out>.wasm` em disco e embute os bytes no `.mjs` (Base64 + top-level `await WebAssembly.instantiate`), substituindo os corpos de `_fn_<nome>` elegíveis por wrappers que delegam para `_wasmExports.<nome>` (com conversão `Boolean(...)` quando o retorno é `bool`).
+  - Funciona de forma transparente em **Node.js, Bun, navegador (`--target=web`) e `trix-desktop`**, mantendo `dom:`, `extern`, `let`, `load:`/`kill:` e Source Maps v3 compatíveis.
+- **Otimizações no codegen JS padrão:**
+  - Emissão direta de `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.round`, `Math.min`, `Math.max` e `Math.pow` (sem wrapper `_math.*`) e *constant folding* numérico simples (`+`, `-`, `*`, `/`, `%` sobre literais).
