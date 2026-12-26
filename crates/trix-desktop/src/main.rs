@@ -1,4 +1,5 @@
 mod compiler;
+mod icon;
 mod ipc;
 mod protocol;
 
@@ -148,12 +149,18 @@ fn main() {
     );
 
     let data_dir = ipc::default_data_dir();
+    #[cfg(target_os = "linux")]
+    {
+        icon::ensure_linux_desktop_integration();
+        icon::set_linux_program_identity();
+    }
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title(&config.title)
         .with_inner_size(LogicalSize::new(config.width, config.height))
+        .with_window_icon(icon::window_icon())
         .build(&event_loop)
         .unwrap_or_else(|e| {
             eprintln!("Erro ao criar janela nativa: {e}");
