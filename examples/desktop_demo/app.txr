@@ -1,0 +1,156 @@
+<> Showcase Desktop Nativo (WebView) — Trix v1.5.0 (trix desktop + window.trixDesktop)
+
+struct Note(
+  text: title
+  text: body
+  num: priority
+  bool: pinned
+)
+
+fn validateTitle(text: raw) -> text (
+  vars(
+    text: cleaned
+  )
+  attribute:cleaned = text:trim(raw)
+  if text:len(cleaned) == 0 then throw 'Informe um título para a nota.'
+  return cleaned
+)
+
+fn parsePriority(text: raw) -> num (
+  vars(
+    num: value
+  )
+  attribute:value = convert:toNum(raw)
+  if value < 1 or value > 5 then throw 'Prioridade deve estar entre 1 e 5.'
+  return value
+)
+
+fn countPinned(map<text, Note>: book) -> num (
+  vars(
+    num: total
+    list<Note>: entries
+  )
+  attribute:entries = map:values(book)
+  for (item in entries) (
+    if item.pinned then
+      attribute:total = total + 1
+    end
+  )
+  return total
+)
+
+fn serializeNotes(map<text, Note>: book) -> text (
+  return json:stringify(book)
+)
+
+fn formatSummary(map<text, Note>: book) -> text (
+  vars(
+    num: total
+    num: pinned
+  )
+  attribute:total = map:len(book)
+  attribute:pinned = countPinned(book)
+  return text:join([
+    'Notas: ',
+    convert:toText(total),
+    ' | Fixadas: ',
+    convert:toText(pinned),
+    ' | Normais: ',
+    convert:toText(total - pinned)
+    ], '')
+)
+
+vars(
+  map<text, Note>: notes
+  num: noteCount, pinnedCount, nextSeq
+  text: lastError, statusMessage
+)
+
+let (map:len(notes) = noteCount)
+let (countPinned(notes) = pinnedCount)
+
+seed(
+  map:clear(notes)
+  attribute:notes = map(
+    'note-1' = Note(title = 'Protocolo trix://', body = 'Assets servidos localmente sem servidor TCP.', priority = 5, pinned = true),
+    'note-2' = Note(title = 'Ponte IPC nativa', body = 'window.trixDesktop conecta WebView ao host Rust.', priority = 4, pinned = true),
+    'note-3' = Note(title = 'Persistência segura', body = 'storageSave/storageLoad gravam JSON no diretório local.', priority = 3, pinned = false)
+  )
+  attribute:nextSeq = 4
+  attribute:lastError = ''
+  attribute:statusMessage = 'Notas iniciais carregadas.'
+  console:printLine('[desktop_demo] seed pronto: ' (formatSummary(notes)))
+)
+
+addNote(text: rawTitle, text: rawBody, text: rawPriority, text: rawPinned)(
+  vars(
+    text: title, body, key
+    num: priority
+    bool: pinned
+  )
+  try (
+    attribute:title = validateTitle(rawTitle)
+    attribute:body = text:trim(rawBody)
+    attribute:priority = parsePriority(rawPriority)
+    attribute:pinned = convert:toBool(rawPinned)
+    attribute:key = text:join(['note-', convert:toText(nextSeq)], '')
+    while (map:has(notes, key)) (
+      attribute:nextSeq = nextSeq + 1
+      attribute:key = text:join(['note-', convert:toText(nextSeq)], '')
+    )
+    attribute:nextSeq = nextSeq + 1
+    map:set(notes, key, Note(title = title, body = body, priority = priority, pinned = pinned))
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Nota "', title, '" adicionada (', key, ').'], '')
+  ) catch (err) (
+    attribute:lastError = err
+    attribute:statusMessage = ''
+  )
+)
+
+togglePin(text: key)(
+  vars(
+    Note: current
+  )
+  try (
+    attribute:current = notes[key]
+    attribute:notes[key].pinned = not current.pinned
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Fixação atualizada para ', key, '.'], '')
+  ) catch (err) (
+    attribute:lastError = err
+    attribute:statusMessage = ''
+  )
+)
+
+removeNote(text: key)(
+  vars(
+    bool: removed
+  )
+  attribute:removed = map:remove(notes, key)
+  if removed then
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Nota ', key, ' removida.'], '')
+  else
+    attribute:lastError = text:join(['Chave não encontrada: ', key], '')
+    attribute:statusMessage = ''
+  end
+)
+
+hydrateJson(text: raw)(
+  vars(
+    map<text, Note>: parsed
+  )
+  try (
+    attribute:parsed = json:parse(raw)
+    attribute:notes = parsed
+    attribute:nextSeq = map:len(parsed) + 1
+    attribute:lastError = ''
+    attribute:statusMessage = text:join(['Restauradas ', convert:toText(map:len(parsed)), ' nota(s) do armazenamento local.'], '')
+  ) catch (err) (
+    attribute:lastError = err
+    attribute:statusMessage = ''
+  )
+)
+
+load:seed()

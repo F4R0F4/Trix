@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.4.0`)
+# Trix Language Specification (`v1.5.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -746,21 +746,22 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.4.0`)
+## 8. Convenções para o Compilador (`v1.5.0`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP; prepara terreno para `crates/trix-desktop` na `v1.5.0`).
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.5.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
 - **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
-- **Fora de escopo na v1.4.0 (planejado para `v1.5+`):** desktop nativo (`crates/trix-desktop`) e interop direta com pacotes npm externos.
+- **Fora de escopo na v1.5.0 (planejado para `v1.6+`):** interop direta com pacotes npm externos e empacotamento/instaladores nativos por SO (`.AppImage`/`.msi`/`.dmg`).
 
-## 9. CLI Oficial, Formatador, Dev Server, LSP e Diagnósticos (`v1.4.0`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop e Diagnósticos (`v1.5.0`)
 
 ### 9.1 Comandos da CLI
 - `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`).
 - `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
 - `trix dev <arquivo.txr> [--port 3000]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto, monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
 - `trix lsp`: delega execução com `stdio` herdado para o binário `trix-lsp` (Language Server Protocol).
+- `trix desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]`: delega execução para o binário `trix-desktop` (casca desktop nativa com WebView sem servidor TCP).
 - `trix check [--json] [--target=node|--target=web] <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`), ou JSON determinístico em `stdout`:
   `{ "ok": bool, "file": "...", "diagnostics": [{ "code": "E0xx", "file": "...", "line": 1, "column": 1, "message": "...", "hint": "..." | null }] }`, retornando `exit 0` quando `ok: true` e `exit 1` quando `ok: false`.
 - `trix fmt <arquivo.txr>`: formata o arquivo in-place.
@@ -817,3 +818,14 @@ Implementado na crate isolada `crates/trix-lsp` (dependendo da lib local `trix`,
   - `textDocument/definition`: navega até declarações de `struct`, `fn`, blocos e `vars`, inclusive entre múltiplos arquivos importados.
   - `textDocument/completion`: autocomplete contextual para os 10 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`), campos de `struct` após `.` e símbolos no escopo.
   - `textDocument/formatting`: delega diretamente para `trix::formatter::format_source`.
+
+### 9.5 Casca Desktop Nativa (`trix-desktop`) (`v1.5.0`)
+Implementada na crate isolada `crates/trix-desktop` usando `tao` + `wry` (WebKitGTK 4.1 no Linux, WebView2 no Windows, WKWebView no macOS) e a lib local `trix`, mantendo o compilador principal com zero dependências externas:
+
+- **Compilação automática:** compila `<arquivo.txr>` com `--target=web` para `<project_root>/dist/<stem>.mjs` antes de abrir a janela.
+- **Protocolo customizado (`trix://localhost/...`):** serve `index.html` e os assets locais de `project_root` diretamente via custom protocol do `wry` (zero portas TCP / sem servidor HTTP externo), com decodificação `%XX`, proteção estrita contra path traversal (`403 Forbidden`) e MIME types corretos (`text/html`, `text/javascript`, `text/css`, `application/json`, `image/*`, etc.).
+- **Janela nativa configurável:** aceita `--title "..."`, `--width 1024` e `--height 720`, com suporte a DevTools em builds debug (`cfg!(debug_assertions)`).
+- **Ponte IPC mínima (`window.trixDesktop`):** injetada via script de inicialização e tratada pelo `ipc_handler` do `wry` (zero `serde` ou JSON manual simples e validado):
+  - `window.trixDesktop.setTitle(title)` — atualiza o título da janela nativa.
+  - `window.trixDesktop.close()` — fecha a janela e encerra o app.
+  - `window.trixDesktop.storageSave(key, value)` / `window.trixDesktop.storageLoad(key)` — persistência local segura no diretório de dados do app com sanitização estrita de chave (apenas `[A-Za-z0-9_-]`, evitando path traversal).

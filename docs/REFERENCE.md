@@ -1,6 +1,6 @@
-# Trix `v1.4.0` — Referência Rápida da Linguagem
+# Trix `v1.5.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.4.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.5.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -298,6 +298,7 @@ try (
 | `trix run <arq.txr> [saida.mjs]` | Compila (`--target=node`) e executa via `node` (fallback `bun`), herdando `stdio` |
 | `trix dev <arq.txr> [--port <n>]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
 | `trix lsp` | Inicia o servidor LSP oficial (`trix-lsp`, localizado ao lado de `trix` ou no `PATH`) via `stdio` |
+| `trix desktop <arq.txr> [--title "..."] [--width 1024] [--height 720]` | Abre o app em janela desktop nativa (`trix-desktop`) via WebView com protocolo `trix://` e ponte IPC `window.trixDesktop` |
 | `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
 | `trix check --json [--target=node\|--target=web] <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
@@ -308,9 +309,17 @@ try (
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
 
-### Arquitetura Workspace e Language Server `trix-lsp` (`v1.4.0`)
+### Arquitetura Workspace, Language Server `trix-lsp` e Desktop Nativo `trix-desktop` (`v1.4.0`–`v1.5.0`)
 
-- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp"]`. O compilador `trix` na raiz permanece **100% livre de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`).
+- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop"]`. O compilador `trix` na raiz permanece **100% livre de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`).
+- **Casca Desktop Nativa (`trix-desktop` / `trix desktop`, `v1.5.0`):**
+  - Compila automaticamente o `.txr` de entrada em `--target=web` para `<dir>/dist/<stem>.mjs` usando a biblioteca local `trix`.
+  - Abre uma janela nativa configurável (`--title`, `--width`, `--height`; DevTools habilitado em builds debug) servindo os arquivos estáticos da pasta do projeto via **custom protocol `trix://localhost/...`** (zero portas TCP / sem servidor HTTP), com decodificação `%XX`, MIME types adequados e proteção contra path traversal (`403 Forbidden`).
+  - Injeta a ponte IPC `window.trixDesktop` (`Object.freeze`):
+    - `window.trixDesktop.setTitle(title)` — atualiza o título da janela nativa.
+    - `window.trixDesktop.close()` — fecha a janela e encerra o processo.
+    - `await window.trixDesktop.storageSave(key, value)` — salva UTF-8 no diretório local de dados (`$XDG_DATA_HOME/trix-desktop` ou `$HOME/.local/share/trix-desktop`) com sanitização estrita de chave (`[A-Za-z0-9_-]`, máx. 64 chars).
+    - `await window.trixDesktop.storageLoad(key)` — lê o valor salvo ou retorna `null` se ausente.
 - **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas e campos de `struct`), `go-to-definition` entre arquivos `.txr`, `completion` (`:` para stdlib e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
 - **Extensão VS Code (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep com configuração opcional `trix.lspPath` e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido.
 

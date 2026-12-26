@@ -22,13 +22,22 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install Linux WebView dependencies (GTK / WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev
+
       - name: Run cargo test with -D warnings
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo test
+        run: cargo test --workspace
 
-      - name: Build Trix compiler
-        run: cargo build
+      - name: Build Trix workspace
+        run: cargo build --workspace
 
       - name: Validate VS Code extension
         run: |

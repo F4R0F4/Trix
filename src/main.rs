@@ -17,6 +17,8 @@ Uso:
   trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
   trix dev <arquivo.txr> [--port <n>]    Inicia servidor dev com target=web e live reload (padrão: 3000)
   trix lsp                               Inicia o servidor LSP (trix-lsp) via stdio
+  trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]
+                                         Abre o app em janela desktop nativa (trix-desktop)
   trix check [--target=node|--target=web] <arquivo.txr>
                                          Valida sintaxe e semântica sem gerar .mjs
   trix check --json [--target=node|--target=web] <arquivo.txr>
@@ -28,6 +30,8 @@ Uso:
 Opções:
   --target=node | --target=web           Alvo de compilação (padrão: node)
   --port <porta> | --port=<porta>        Porta do dev server (padrão: 3000)
+  --title <texto>                        Título da janela em 'trix desktop'
+  --width <px> | --height <px>           Dimensões da janela em 'trix desktop'
   -V, --version                          Exibe a versão da CLI
   -h, --help                             Exibe esta ajuda",
         env!("CARGO_PKG_VERSION")
@@ -336,20 +340,20 @@ fn cmd_dev(args: &[String]) {
     }
 }
 
-fn cmd_lsp(args: &[String]) {
-    let bin_name = if cfg!(windows) {
-        "trix-lsp.exe"
+fn run_companion_binary(name: &str, crate_path: &str, args: &[String]) -> ! {
+    let exe_name = if cfg!(windows) {
+        format!("{name}.exe")
     } else {
-        "trix-lsp"
+        name.to_string()
     };
 
     let candidate = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(bin_name)));
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&exe_name)));
 
     let program = match candidate {
         Some(path) if path.is_file() => path,
-        _ => Path::new("trix-lsp").to_path_buf(),
+        _ => Path::new(name).to_path_buf(),
     };
 
     let status = Command::new(&program)
@@ -362,8 +366,8 @@ fn cmd_lsp(args: &[String]) {
     match status {
         Ok(s) => std::process::exit(s.code().unwrap_or(1)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            eprintln!("Erro: binário 'trix-lsp' não encontrado ao lado de 'trix' nem no PATH.");
-            eprintln!("Instale com: cargo install --path crates/trix-lsp");
+            eprintln!("Erro: binário '{name}' não encontrado ao lado de 'trix' nem no PATH.");
+            eprintln!("Instale com: cargo install --path {crate_path}");
             std::process::exit(1);
         }
         Err(e) => {
@@ -371,6 +375,14 @@ fn cmd_lsp(args: &[String]) {
             std::process::exit(1);
         }
     }
+}
+
+fn cmd_lsp(args: &[String]) {
+    run_companion_binary("trix-lsp", "crates/trix-lsp", args);
+}
+
+fn cmd_desktop(args: &[String]) {
+    run_companion_binary("trix-desktop", "crates/trix-desktop", args);
 }
 
 fn cmd_fmt(args: &[String]) {
@@ -437,6 +449,7 @@ fn main() {
         eprintln!("     trix run <arquivo.txr> [saida.mjs]");
         eprintln!("     trix dev <arquivo.txr> [--port <porta>]");
         eprintln!("     trix lsp");
+        eprintln!("     trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]");
         eprintln!("     trix check [--json] [--target=node|--target=web] <arquivo.txr>");
         eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
         eprintln!("     trix --help | --version");
@@ -480,6 +493,9 @@ fn main() {
         }
         "lsp" => {
             cmd_lsp(&args[2..]);
+        }
+        "desktop" => {
+            cmd_desktop(&args[2..]);
         }
         "fmt" => {
             cmd_fmt(&args[2..]);

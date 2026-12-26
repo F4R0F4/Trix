@@ -6,15 +6,19 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.4.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.5.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
 
-## Destaques da v1.4.0
+## Destaques da v1.5.0
 
-- **Cargo Workspace + Language Server `trix-lsp` (`crates/trix-lsp/`):**
-  - Workspace Cargo (`members = [".", "crates/trix-lsp"]`) preservando o compilador `trix` na raiz com **zero dependências externas**.
-  - Novo servidor LSP oficial `trix-lsp` (acessível via `trix lsp` ou binário direto `trix-lsp`) com diagnósticos em memória multi-arquivo (`E0xx` + `hint:`), `hover`, `go-to-definition` entre arquivos `.txr`, `completion` contextual (`:` e `.`), `formatting` via `trix::formatter` e conversão UTF-8 ↔ UTF-16 exata para acentos em português.
-- **Extensão VS Code `1.4.0` com cliente LSP zero-dep (`editors/vscode/`):**
-  - Cliente JSON-RPC 2.0 nativo sobre `stdio` (sem dependências npm), nova configuração `trix.lspPath` (protegida em `untrustedWorkspaces.restrictedConfigurations`) e **fallback automático** para `trix check --json` + `trix fmt --stdin` + autocomplete embutido caso `trix-lsp` não esteja disponível.
+- **Casca Desktop Nativa `trix-desktop` (`crates/trix-desktop/` + `trix desktop`):**
+  - Novo membro do Cargo workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop"]`), mantendo o compilador `trix` na raiz com **zero dependências externas**.
+  - Compila automaticamente o `.txr` em `--target=web` e abre uma janela nativa (`tao` + `wry`) servindo assets via protocolo customizado **`trix://localhost/...`** (zero portas TCP, MIME types, proteção contra path traversal `403`).
+  - Ponte IPC **`window.trixDesktop`** pronta para uso em HTML/JS: `setTitle(title)`, `close()`, `await storageSave(key, value)` e `await storageLoad(key)` (persistência local segura com chaves `[A-Za-z0-9_-]`).
+- **Showcase Desktop Nativo (`examples/desktop_demo/`):**
+  - App de notas em Trix (`app.txr` + `index.html`) exercitando `struct Note`, `map<text, Note>`, `fn`, `let`, `convert:`, `json:stringify`/`parse`, `try`/`catch` e toda a API `window.trixDesktop` com fallback gracioso para `trix dev`.
+- **Language Server `trix-lsp` (`crates/trix-lsp/`) e Extensão VS Code (`editors/vscode/`):**
+  - Servidor LSP oficial (`trix lsp` / `trix-lsp`) com diagnósticos em memória multi-arquivo (`E0xx` + `hint:`), `hover`, `go-to-definition` entre arquivos `.txr`, `completion` contextual (`:` e `.`), `formatting` via `trix::formatter` e conversão UTF-8 ↔ UTF-16 exata.
+  - Cliente JSON-RPC 2.0 nativo sobre `stdio` (zero dependências npm), configuração `trix.lspPath` e **fallback automático** para `trix check --json` + `trix fmt --stdin` + autocomplete embutido caso `trix-lsp` não esteja disponível.
 
 - **Tree-shaking do runtime JS (`src/codegen/javascript.rs`):**
   - Emite apenas os módulos de runtime (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) efetivamente usados pelo programa.
@@ -58,7 +62,7 @@
 - [Node.js](https://nodejs.org/) (v18+ recomendado, ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
 
 ```bash
-# Compilar o workspace (trix + trix-lsp) em modo release
+# Compilar o workspace (trix + trix-lsp + trix-desktop) em modo release
 cargo build --workspace --release
 
 # Executar toda a suíte de testes do workspace (com warnings como erro)
@@ -81,6 +85,9 @@ cargo run -- examples/calc.txr
 
 # Servidor LSP via stdio (localiza trix-lsp ao lado de trix ou no PATH)
 cargo run -- lsp
+
+# Janela desktop nativa WebView (localiza trix-desktop ao lado de trix ou no PATH)
+cargo run -- desktop examples/desktop_demo/app.txr --title "Trix Desktop Demo" --width 1024 --height 720
 
 # Servidor dev com --target=web e live reload (padrão: porta 3000)
 cargo run -- dev examples/web_demo/app.txr --port 3000
@@ -139,6 +146,18 @@ main(
 load:main()
 ```
 
+## Showcase Desktop Nativo (`examples/desktop_demo/`)
+
+Aplicação desktop nativa sem Electron e sem servidor TCP: `trix desktop` compila `app.txr` em `--target=web`, serve `index.html` e `./dist/app.mjs` via protocolo `trix://localhost/...` e injeta a ponte IPC `window.trixDesktop` (`setTitle`, `storageSave`, `storageLoad`, `close`), com fallback gracioso caso aberta no navegador via `trix dev`:
+
+- [`examples/desktop_demo/app.txr`](./examples/desktop_demo/app.txr) — `struct Note`, `map<text, Note>`, `fn` pura, `let` reativo, `convert:`, `json:stringify`/`parse` e `try`/`catch`
+- [`examples/desktop_demo/index.html`](./examples/desktop_demo/index.html) — interface dark minimalista integrando `./dist/app.mjs` com `window.trixDesktop`
+
+```bash
+trix check --json --target=web examples/desktop_demo/app.txr
+trix desktop examples/desktop_demo/app.txr --title "Trix Desktop Demo" --width 1024 --height 720
+```
+
 ## Showcase Web 100% Browser (`examples/web_demo/`)
 
 Aplicação web interativa sem `server.mjs` nem bundler externo: `index.html` importa `{ state, load, kill, formatSummary }` diretamente do ESModule `./dist/app.mjs` compilado com `--target=web` (exercitando `struct`, `map<K, V>`, `fn` pura, `let` reativo, `convert:toNum`/`toBool`/`toText` e `try`/`catch`/`throw`):
@@ -166,12 +185,13 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.4.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.5.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/desktop_demo/](./examples/desktop_demo/) — Showcase Desktop Nativo WebView (`trix desktop`, protocolo `trix://`, ponte IPC `window.trixDesktop`, `struct Note`, `map<text, Note>`, `json:`, `convert:`, `let` e `try`/`catch`)
   - [examples/web_demo/](./examples/web_demo/) — Showcase Web 100% Browser (`--target=web` + `trix dev`, `struct`, `map<K, V>`, `fn`, `let`, `convert:` e `try`/`catch`/`throw` sem `server.mjs`)
   - [examples/v12_demo.txr](./examples/v12_demo.txr) — mapas tipados `map<K, V>`, módulo `map:`, matriz `list<list<num>>`, roundtrip `json:` com `map<text, Expense>`, `fn` pura, `let` reativo e `RangeError` via `try`/`catch`
   - [examples/v11_demo.txr](./examples/v11_demo.txr) — módulo puro `convert:` (`toText`, `toNum`, `toBool`), uso em `fn` pura, fórmula `let` e captura de erros de conversão via `try`/`catch`

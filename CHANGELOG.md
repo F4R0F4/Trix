@@ -4,6 +4,27 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.5.0] - 2026-12-25
+
+### Adicionado
+- **Casca Desktop Nativa `trix-desktop` (`crates/trix-desktop/`):**
+  - Novo membro do Cargo workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop"]`), mantendo o compilador `trix` na raiz com **zero dependências externas**.
+  - Compilação integrada em `--target=web` (`crates/trix-desktop/src/compiler.rs`) gerando `<dir>/dist/<stem>.mjs` diretamente via biblioteca `trix` antes de abrir a janela nativa (`tao` + `wry`).
+  - Protocolo customizado `trix://localhost/...` (`crates/trix-desktop/src/protocol.rs`): serve `index.html`, `.mjs`, `.css`, `.json` e imagens diretamente do diretório do projeto sem abrir nenhuma porta TCP, com decodificação `%XX`, detecção de MIME types e proteção contra path traversal (`403 Forbidden`).
+  - Ponte IPC segura `window.trixDesktop` (`crates/trix-desktop/src/ipc.rs`) injetada via `initialization_script`:
+    - `window.trixDesktop.setTitle(title)` — atualiza o título da janela nativa.
+    - `window.trixDesktop.close()` — encerra a janela e o event loop nativo.
+    - `await window.trixDesktop.storageSave(key, value)` / `await window.trixDesktop.storageLoad(key)` — persistência local assíncrona baseada em Promises (`$XDG_DATA_HOME/trix-desktop` ou `$HOME/.local/share/trix-desktop`) com sanitização estrita de chave (`[A-Za-z0-9_-]`, até 64 chars) e escape seguro na avaliação JS.
+  - CLI `trix-desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]` (com DevTools em builds debug).
+- **Subcomando `trix desktop` na CLI principal (`src/main.rs`):**
+  - Novo subcomando `trix desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]` que localiza `trix-desktop` ao lado do executável `trix` ou no `PATH`, unificando a resolução de binários auxiliares com `trix lsp`.
+- **Showcase Desktop Nativo (`examples/desktop_demo/`):**
+  - `examples/desktop_demo/app.txr` + `examples/desktop_demo/index.html` (dark minimalista `#E63946` + badge `TX`) exercitando `struct Note`, `map<text, Note>`, `fn` pura, `let` reativo, `convert:`, `json:stringify`/`parse`, `try`/`catch` e toda a API `window.trixDesktop` (`setTitle`, `storageSave`, `storageLoad`, `close`) com fallback gracioso para navegador (`trix dev`).
+- **CI, testes e documentação:**
+  - Pipeline CI (`.github/workflows/ci.yml`) atualizado com dependências GTK/WebKitGTK no Ubuntu (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libjavascriptcoregtk-4.1-dev`, `libsoup-3.0-dev`) e execução de `cargo test --workspace` / `cargo build --workspace`.
+  - **11 novos testes em `crates/trix-desktop`** (protocolo `trix://`, path traversal, MIME types, parsing/sanitização/roundtrip IPC e compilação `--target=web`) — total do workspace: **187/187 testes** com `RUSTFLAGS="-D warnings"`.
+  - Versão alinhada para `1.5.0` em todas as crates do workspace (`trix`, `trix-lsp`, `trix-desktop`) e documentação sincronizada (`SPEC.md`, `docs/REFERENCE.md`, `README.md`, `AI_CONTEXT.md`).
+
 ## [1.4.0] - 2026-12-25
 
 ### Adicionado

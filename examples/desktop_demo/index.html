@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trix v1.5.0 — Desktop Demo Nativo</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131722;
+      --surface-2: #1a2030;
+      --border: #262e42;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --trix: #E63946;
+      --trix-hover: #ff4d5a;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: radial-gradient(circle at top right, rgba(230, 57, 70, 0.16), transparent 38%), var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.75rem 1.25rem 3.5rem;
+    }
+
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      display: grid;
+      gap: 1.15rem;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+    }
+
+    .badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--trix);
+      color: #fff;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 10px 24px rgba(230, 57, 70, 0.34);
+    }
+
+    h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-top: 0.15rem;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      font-size: 0.76rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #fecdd3;
+      background: rgba(230, 57, 70, 0.14);
+      border: 1px solid rgba(230, 57, 70, 0.4);
+      padding: 0.34rem 0.7rem;
+      border-radius: 999px;
+    }
+
+    .pill.native {
+      color: #bbf7d0;
+      background: rgba(34, 197, 94, 0.14);
+      border-color: rgba(34, 197, 94, 0.4);
+    }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.85rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.1rem 1.2rem;
+    }
+
+    .kpi-label {
+      color: var(--muted);
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .kpi-value {
+      margin-top: 0.35rem;
+      font-size: 1.55rem;
+      font-weight: 700;
+    }
+
+    .summary-bar {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      color: #cbd5e1;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.72rem 1rem;
+    }
+
+    form {
+      display: grid;
+      grid-template-columns: 1.5fr 2fr 0.75fr 0.8fr auto;
+      gap: 0.65rem;
+      align-items: end;
+    }
+
+    label {
+      display: grid;
+      gap: 0.32rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    input, select {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 0.6rem 0.72rem;
+      font-size: 0.9rem;
+      outline: none;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--trix);
+    }
+
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 0.62rem 0.95rem;
+      font-weight: 600;
+      font-size: 0.86rem;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    button:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: var(--trix);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--trix-hover); }
+
+    .btn-ghost {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-ghost:hover { border-color: var(--trix); }
+
+    .btn-danger {
+      background: rgba(230, 57, 70, 0.14);
+      color: #fecdd3;
+      border: 1px solid rgba(230, 57, 70, 0.45);
+    }
+    .btn-danger:hover {
+      background: var(--trix);
+      color: #fff;
+    }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .feedback {
+      min-height: 1.35rem;
+      font-size: 0.86rem;
+    }
+    .feedback.error { color: #fda4af; }
+    .feedback.ok { color: #86efac; }
+
+    .list {
+      display: grid;
+      gap: 0.65rem;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.85rem;
+      padding: 0.85rem 1rem;
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .row-main {
+      display: grid;
+      gap: 0.25rem;
+    }
+
+    .row-head {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .tag {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.18rem 0.55rem;
+      border-radius: 999px;
+    }
+    .tag.pinned { background: rgba(230, 57, 70, 0.18); color: #fda4af; }
+    .tag.normal { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+    .tag.prio { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+
+    .row-actions {
+      display: flex;
+      gap: 0.45rem;
+      flex-shrink: 0;
+    }
+
+    .muted { color: var(--muted); font-size: 0.84rem; }
+
+    @media (max-width: 760px) {
+      .kpis { grid-template-columns: 1fr; }
+      form { grid-template-columns: 1fr; }
+      .row { flex-direction: column; align-items: stretch; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="brand">
+        <div class="badge">TX</div>
+        <div>
+          <h1>Trix Desktop Demo</h1>
+          <p class="subtitle">WebView nativo via <code>trix://</code> + ponte IPC <code>window.trixDesktop</code></p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="pill" id="runtime-pill">Browser fallback</span>
+        <button class="btn-danger" type="button" id="btn-close">Fechar janela</button>
+      </div>
+    </header>
+
+    <section class="kpis">
+      <div class="card">
+        <div class="kpi-label">Notas (let reativo)</div>
+        <div class="kpi-value" id="kpi-count">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Fixadas (let + fn)</div>
+        <div class="kpi-value" id="kpi-pinned">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Persistência IPC</div>
+        <div class="kpi-value" id="kpi-storage" style="font-size: 1.05rem;">Aguardando...</div>
+      </div>
+    </section>
+
+    <div class="summary-bar" id="summary-bar"></div>
+
+    <section class="card" style="display: grid; gap: 0.85rem;">
+      <form id="note-form">
+        <label>
+          Título
+          <input id="input-title" type="text" placeholder="Ex.: Checklist v1.5" />
+        </label>
+        <label>
+          Conteúdo
+          <input id="input-body" type="text" placeholder="Detalhes da nota..." />
+        </label>
+        <label>
+          Prioridade (1-5)
+          <input id="input-priority" type="text" value="3" />
+        </label>
+        <label>
+          Fixada
+          <select id="input-pinned">
+            <option value="sim">sim</option>
+            <option value="nao" selected>nao</option>
+          </select>
+        </label>
+        <button class="btn-primary" type="submit">Adicionar</button>
+      </form>
+
+      <div class="toolbar">
+        <div class="feedback" id="feedback"></div>
+        <div class="toolbar-actions">
+          <button class="btn-ghost" type="button" id="btn-save">Salvar (IPC)</button>
+          <button class="btn-ghost" type="button" id="btn-load">Recarregar (IPC)</button>
+          <button class="btn-ghost" type="button" id="btn-reset">Resetar seed()</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" style="display: grid; gap: 0.85rem;">
+      <div class="toolbar">
+        <strong>Notas em <code>state.notes</code> (<code>map&lt;text, Note&gt;</code>)</strong>
+        <span class="muted">import { state, load, kill, formatSummary, serializeNotes } from './dist/app.mjs'</span>
+      </div>
+      <div class="list" id="note-list"></div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { state, load, kill, formatSummary, serializeNotes } from './dist/app.mjs';
+
+    const STORAGE_KEY = 'desktop_demo_notes';
+    const hasNativeDesktop = Boolean(window.trixDesktop);
+
+    const runtimePill = document.getElementById('runtime-pill');
+    const kpiCount = document.getElementById('kpi-count');
+    const kpiPinned = document.getElementById('kpi-pinned');
+    const kpiStorage = document.getElementById('kpi-storage');
+    const summaryBar = document.getElementById('summary-bar');
+    const feedback = document.getElementById('feedback');
+    const listEl = document.getElementById('note-list');
+    const form = document.getElementById('note-form');
+    const titleInput = document.getElementById('input-title');
+    const bodyInput = document.getElementById('input-body');
+    const priorityInput = document.getElementById('input-priority');
+    const pinnedInput = document.getElementById('input-pinned');
+    const saveBtn = document.getElementById('btn-save');
+    const loadBtn = document.getElementById('btn-load');
+    const resetBtn = document.getElementById('btn-reset');
+    const closeBtn = document.getElementById('btn-close');
+
+    if (hasNativeDesktop) {
+      runtimePill.textContent = 'WebView Nativo (trix://)';
+      runtimePill.classList.add('native');
+    } else {
+      runtimePill.textContent = 'Navegador (trix dev fallback)';
+    }
+
+    function syncWindowTitle() {
+      const nextTitle = `Trix Desktop Demo — ${state.noteCount} nota(s) (${state.pinnedCount} fixadas)`;
+      document.title = nextTitle;
+      if (window.trixDesktop) {
+        window.trixDesktop.setTitle(nextTitle);
+      }
+    }
+
+    async function persistNotes(reason) {
+      const payload = serializeNotes(state.notes);
+      try {
+        if (window.trixDesktop) {
+          await window.trixDesktop.storageSave(STORAGE_KEY, payload);
+          kpiStorage.textContent = `Salvo via IPC (${reason})`;
+        } else {
+          localStorage.setItem(STORAGE_KEY, payload);
+          kpiStorage.textContent = `Salvo em localStorage (${reason})`;
+        }
+      } catch (err) {
+        kpiStorage.textContent = 'Erro ao salvar';
+        feedback.textContent = `Erro no storageSave: ${err.message || err}`;
+        feedback.className = 'feedback error';
+      }
+    }
+
+    async function restoreNotes() {
+      try {
+        const raw = window.trixDesktop
+          ? await window.trixDesktop.storageLoad(STORAGE_KEY)
+          : localStorage.getItem(STORAGE_KEY);
+
+        if (raw) {
+          await load.hydrateJson(raw);
+          kpiStorage.textContent = window.trixDesktop
+            ? 'Carregado via IPC'
+            : 'Carregado de localStorage';
+        } else {
+          kpiStorage.textContent = window.trixDesktop
+            ? 'IPC pronto (sem arquivo salvo)'
+            : 'localStorage vazio';
+        }
+      } catch (err) {
+        kpiStorage.textContent = 'Erro ao carregar';
+        feedback.textContent = `Erro no storageLoad: ${err.message || err}`;
+        feedback.className = 'feedback error';
+      }
+      render();
+    }
+
+    function render() {
+      kpiCount.textContent = String(state.noteCount);
+      kpiPinned.textContent = String(state.pinnedCount);
+      summaryBar.textContent = formatSummary(state.notes);
+      syncWindowTitle();
+
+      if (state.lastError) {
+        feedback.textContent = `Erro capturado (try/catch): ${state.lastError}`;
+        feedback.className = 'feedback error';
+      } else {
+        feedback.textContent = state.statusMessage;
+        feedback.className = 'feedback ok';
+      }
+
+      listEl.innerHTML = '';
+      if (state.notes.size === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'Nenhuma nota cadastrada.';
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const [key, item] of state.notes.entries()) {
+        const row = document.createElement('div');
+        row.className = 'row';
+
+        const main = document.createElement('div');
+        main.className = 'row-main';
+
+        const head = document.createElement('div');
+        head.className = 'row-head';
+
+        const tag = document.createElement('span');
+        tag.className = `tag ${item.pinned ? 'pinned' : 'normal'}`;
+        tag.textContent = item.pinned ? 'Fixada' : 'Normal';
+
+        const prio = document.createElement('span');
+        prio.className = 'tag prio';
+        prio.textContent = `P${item.priority}`;
+
+        const title = document.createElement('strong');
+        title.textContent = item.title;
+
+        const meta = document.createElement('span');
+        meta.className = 'muted';
+        meta.textContent = key;
+
+        head.append(tag, prio, title, meta);
+
+        const body = document.createElement('p');
+        body.className = 'muted';
+        body.textContent = item.body || '(sem conteúdo)';
+
+        main.append(head, body);
+
+        const actions = document.createElement('div');
+        actions.className = 'row-actions';
+
+        const pinBtn = document.createElement('button');
+        pinBtn.className = 'btn-ghost';
+        pinBtn.type = 'button';
+        pinBtn.textContent = item.pinned ? 'Desafixar' : 'Fixar';
+        pinBtn.addEventListener('click', async () => {
+          kill.togglePin();
+          await load.togglePin(key);
+          render();
+          await persistNotes('pin');
+        });
+
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'btn-ghost';
+        removeBtn.type = 'button';
+        removeBtn.textContent = 'Remover';
+        removeBtn.addEventListener('click', async () => {
+          await load.removeNote(key);
+          render();
+          await persistNotes('remove');
+        });
+
+        actions.append(pinBtn, removeBtn);
+        row.append(main, actions);
+        listEl.appendChild(row);
+      }
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      await load.addNote(titleInput.value, bodyInput.value, priorityInput.value, pinnedInput.value);
+      if (!state.lastError) {
+        titleInput.value = '';
+        bodyInput.value = '';
+        priorityInput.value = '3';
+        await persistNotes('add');
+      }
+      render();
+    });
+
+    saveBtn.addEventListener('click', async () => {
+      await persistNotes('manual');
+    });
+
+    loadBtn.addEventListener('click', async () => {
+      await restoreNotes();
+    });
+
+    resetBtn.addEventListener('click', async () => {
+      await load.seed();
+      render();
+      await persistNotes('seed');
+    });
+
+    closeBtn.addEventListener('click', () => {
+      if (window.trixDesktop) {
+        window.trixDesktop.close();
+      } else {
+        feedback.textContent = 'window.trixDesktop.close() requer a janela nativa (execute com: trix desktop examples/desktop_demo/app.txr).';
+        feedback.className = 'feedback ok';
+      }
+    });
+
+    render();
+    await restoreNotes();
+  </script>
+</body>
+</html>
