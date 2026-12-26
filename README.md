@@ -4,6 +4,10 @@
 
 # Trix (`.txr`)
 
+[![crates.io](https://img.shields.io/crates/v/trix-lang.svg)](https://crates.io/crates/trix-lang)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/f4r0f4.trix-lang?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
 > **Referência rápida completa (`v1.7.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
@@ -74,7 +78,21 @@
 - **Registros tipados (`struct`), listas recursivas (`list<T>`), mapas (`map<K, V>`), reatividade nativa e funções puras (`fn`):**
   - Construtores nomeados e padrão, acesso/escrita encadeada de campos (`.`), `attribute:` imediato, `let (expressao = destino)` lazy/reativo com detecção de ciclos, blocos `nome( ... )` com `load:`/`kill:` (`AbortController`) e funções puras `fn`/`return` com recursão e retorno garantido.
 
-## Requisitos e Build
+## Instalação e Pacotes
+
+| Pacote | Obrigatório? | O que faz | Instalação |
+|---|---|---|---|
+| **[`trix-lang`](https://crates.io/crates/trix-lang)** (binário `trix`) | **Sim (base)** | Compilador principal (`.txr` → `.mjs`), `trix run`, `trix build`, `trix check`, `trix fmt` e `trix dev`. Zero dependências externas. | `cargo install trix-lang` |
+| **[`trix-lsp`](https://crates.io/crates/trix-lsp)** | Opcional (IDE) | Servidor Language Server Protocol (LSP) que dá autocomplete, hover, go-to-definition e diagnósticos em tempo real ao digitar no editor. | `cargo install trix-lsp` |
+| **[`trix-desktop`](https://crates.io/crates/trix-desktop)** | Opcional (Desktop) | Casca desktop nativa com WebView (`tao` + `wry`) para rodar apps `.txr` em janela nativa via `trix desktop` (no Linux requer `webkit2gtk-4.1` / `gtk3`). | `cargo install trix-desktop` |
+| **Extensão VS Code (`f4r0f4.trix-lang`)** | Opcional (VS Code) | Syntax highlighting, ícone `.txr`, snippets, formatação e cliente LSP automático (usa `trix-lsp` se instalado, ou faz fallback para `trix`). | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) / `ext install f4r0f4.trix-lang` |
+
+**Qual instalar?**
+- **Só compilar e rodar `.txr` (CLI / Web):** apenas `cargo install trix-lang`.
+- **Programar no VS Code com experiência completa:** `trix-lang` + `trix-lsp` + extensão `f4r0f4.trix-lang`.
+- **Criar apps desktop nativos (`trix desktop`):** adicionar `cargo install trix-desktop`.
+
+### Requisitos
 
 - [Rust](https://www.rust-lang.org/) (Edition 2021)
 - [Node.js](https://nodejs.org/) (v18+ recomendado, ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
