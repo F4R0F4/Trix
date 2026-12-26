@@ -250,3 +250,7 @@ Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 3 execuçõ
   - [examples/v03_demo.txr](./examples/v03_demo.txr) — funções puras/recursivas (`fn`), `fn` em `let` e cancelamento com `AbortController`
   - [examples/v02_demo.txr](./examples/v02_demo.txr) — `not`, `%`, `while`, `for`, `break`/`continue`, parâmetros e `vars` local
   - [examples/calc.txr](./examples/calc.txr) — entrada interativa, condição distribuída, fórmula `let`, `kill:main()` e `console:readKey()`
+
+## Licença
+
+Distribuído sob a **MIT License** — consulte [LICENSE](./LICENSE). Cópias e trabalhos derivados devem manter o aviso de copyright e os créditos a **Arthur Costa Lavarini (F4R0F4)**.

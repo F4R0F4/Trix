@@ -6,5 +6,6 @@ resolver = "2"
 name = "trix"
 version = "1.6.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]

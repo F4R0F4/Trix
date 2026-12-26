@@ -2,6 +2,7 @@
 name = "trix-desktop"
 version = "1.6.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 trix = { path = "../.." }

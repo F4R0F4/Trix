@@ -4,6 +4,7 @@
   "description": "Language Server (LSP) with hover, go-to-definition, completion, formatting, syntax highlighting, snippets, and live multi-file diagnostics for the Trix programming language (.txr).",
   "version": "1.6.0",
   "publisher": "trix-lang",
+  "license": "MIT",
   "icon": "icon.png",
   "engines": {
     "vscode": "^1.85.0"
