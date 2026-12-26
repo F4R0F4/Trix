@@ -110,17 +110,27 @@ pub fn ensure_linux_desktop_integration() {
     }
 }
 
-/// Define explicitamente `prgname`/`app_id` (Wayland) e `WM_CLASS` (X11) como `"trix-desktop"`.
+/// Define explicitamente `prgname`/`app_id` (Wayland) e `WM_CLASS` (X11) com identidade customizada.
 #[cfg(target_os = "linux")]
-pub fn set_linux_program_identity() {
+pub fn set_linux_program_identity_for(app_id: &str, app_name: &str) {
+    use std::ffi::CString;
+
     extern "C" {
         fn g_set_prgname(prgname: *const std::os::raw::c_char);
         fn g_set_application_name(application_name: *const std::os::raw::c_char);
     }
-    unsafe {
-        g_set_prgname(b"trix-desktop\0".as_ptr().cast());
-        g_set_application_name(b"Trix Desktop\0".as_ptr().cast());
+    if let (Ok(c_id), Ok(c_name)) = (CString::new(app_id), CString::new(app_name)) {
+        unsafe {
+            g_set_prgname(c_id.as_ptr());
+            g_set_application_name(c_name.as_ptr());
+        }
     }
+}
+
+/// Define explicitamente `prgname`/`app_id` (Wayland) e `WM_CLASS` (X11) como `"trix-desktop"`.
+#[cfg(target_os = "linux")]
+pub fn set_linux_program_identity() {
+    set_linux_program_identity_for("trix-desktop", "Trix Desktop");
 }
 
 #[cfg(test)]

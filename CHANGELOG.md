@@ -4,6 +4,20 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.7.1] - 2026-12-26
+
+### Adicionado
+- **Empacotamento Nativo de Aplicativos (`trix package` / `crates/trix-desktop/src/package.rs`, `src/main.rs`, `SPEC.md`):**
+  - Novo subcomando `trix package <arquivo.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]` delegando para `trix-desktop --package ...` (mantendo o compilador `trix` raiz 100% zero-dep).
+  - **Modo empacotado (standalone) em `trix-desktop` (`crates/trix-desktop/src/main.rs`):** ao iniciar sem argumentos, detecta automaticamente `trix-app.json` + `resources/` ao lado do executável ou em `../share/<slug>/` (layout AppDir/AppImage) e abre o app pré-compilado sem exigir `.txr` no pacote final.
+  - **Alvo `--target dir` (portável):** gera `<out>/<slug>/` com executável `<slug>`, `trix-app.json`, `resources/` (`index.html`, `dist/<stem>.mjs`, `dist/<stem>.mjs.map`, CSS, módulos JS `extern`, assets estáticos — excluindo `.txr`, `.git/`, `target/`, `node_modules/` e o próprio `--out`) e ícone oficial TX (`trix-icon.png`).
+  - **Alvo `--target appimage` (Linux):** monta `<out>/<slug>.AppDir/` completo (`AppRun` executável `0755`, `<slug>.desktop` com `Exec=`/`Icon=`/`StartupWMClass=`, `<slug>.png`, `.DirIcon`, `usr/bin/<slug>`, `usr/share/applications/<slug>.desktop`, `usr/share/icons/hicolor/256x256/apps/<slug>.png` e `usr/share/<slug>/{resources,trix-app.json}`), invocando `appimagetool` automaticamente quando disponível no `PATH` ou exibindo a instrução exata caso ausente.
+  - **Pipeline CI/Release Multiplataforma (`.github/workflows/package.yml`):** matriz `ubuntu-latest` (`.AppImage`), `windows-latest` (`.msi` via WiX) e `macos-latest` (`.dmg`) disparada em tags `v*` e `workflow_dispatch`, anexando os instaladores automaticamente à GitHub Release.
+  - **Testes e documentação:** 9 novos testes em `crates/trix-desktop` (total do workspace: **233/233 testes** com `RUSTFLAGS="-D warnings"`), `SPEC.md`, `docs/REFERENCE.md` e `README.md` atualizados para `v1.7.1`.
+
+### Corrigido
+- **Rebase de caminhos `extern` relativos e Source Maps no `trix-desktop` (`crates/trix-desktop/src/compiler.rs`):** `compile_entry` agora usa `generate_with_options` reescrevendo corretamente especificadores relativos `./` e `../` de módulos `extern` a partir do `.txr` de origem para `dist/<stem>.mjs` e emitindo `dist/<stem>.mjs.map`.
+
 ## [1.7.0] - 2026-12-25
 
 ### Adicionado

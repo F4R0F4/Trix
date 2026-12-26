@@ -21,6 +21,8 @@ Uso:
   trix lsp                               Inicia o servidor LSP (trix-lsp) via stdio
   trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]
                                          Abre o app em janela desktop nativa (trix-desktop)
+  trix package <arquivo.txr> [--name \"...\"] [--title \"...\"] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]
+                                         Empacota o projeto como aplicativo distribuível (trix-desktop)
   trix check [--target=node|--target=web] <arquivo.txr>
                                          Valida sintaxe e semântica sem gerar .mjs
   trix check --json [--target=node|--target=web] <arquivo.txr>
@@ -33,8 +35,9 @@ Opções:
   --target=node | --target=web           Alvo de compilação (padrão: node)
   --no-sourcemap                         Desativa geração de source map (.mjs.map)
   --port <porta> | --port=<porta>        Porta do dev server (padrão: 3000)
-  --title <texto>                        Título da janela em 'trix desktop'
-  --width <px> | --height <px>           Dimensões da janela em 'trix desktop'
+  --title <texto>                        Título da janela em 'trix desktop' / 'trix package'
+  --width <px> | --height <px>           Dimensões da janela em 'trix desktop' / 'trix package'
+  --name <slug> | --out <dir>            Nome/slug e diretório de saída em 'trix package'
   -V, --version                          Exibe a versão da CLI
   -h, --help                             Exibe esta ajuda",
         env!("CARGO_PKG_VERSION")
@@ -447,6 +450,13 @@ fn cmd_desktop(args: &[String]) {
     run_companion_binary("trix-desktop", "crates/trix-desktop", args);
 }
 
+fn cmd_package(args: &[String]) {
+    let mut forwarded = Vec::with_capacity(args.len() + 1);
+    forwarded.push("--package".to_string());
+    forwarded.extend_from_slice(args);
+    run_companion_binary("trix-desktop", "crates/trix-desktop", &forwarded);
+}
+
 fn cmd_fmt(args: &[String]) {
     match args {
         [flag] if flag == "--stdin" => {
@@ -512,6 +522,7 @@ fn main() {
         eprintln!("     trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap]");
         eprintln!("     trix lsp");
         eprintln!("     trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]");
+        eprintln!("     trix package <arquivo.txr> [--name \"...\"] [--title \"...\"] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]");
         eprintln!("     trix check [--json] [--target=node|--target=web] <arquivo.txr>");
         eprintln!("     trix fmt [--check | --stdin] [arquivo.txr]");
         eprintln!("     trix --help | --version");
@@ -561,6 +572,9 @@ fn main() {
         }
         "desktop" => {
             cmd_desktop(&args[2..]);
+        }
+        "package" => {
+            cmd_package(&args[2..]);
         }
         "fmt" => {
             cmd_fmt(&args[2..]);

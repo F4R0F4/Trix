@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.7.0`)
+# Trix Language Specification (`v1.7.1`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -821,15 +821,15 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.7.0`)
+## 8. Convenções para o Compilador (`v1.7.1`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.7.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.7.1`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
 - **Palavras reservadas (34):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `extern`, `async`, `load`, `kill`, `true`, `false`. (`as` é contextual dentro de `extern`; `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web) + Source Map v3`.
-- **Fora de escopo na v1.7.0 (planejado para `v1.8+`):** empacotamento/instaladores nativos por SO (`.AppImage`/`.msi`/`.dmg`).
+- **Fora de escopo na v1.7.1 (planejado para `v1.8.0`):** backend WebAssembly opcional (`crates/trix-wasm`) para acelerar `fn` puras.
 
-## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop e Diagnósticos (`v1.7.0`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop, Empacotamento e Diagnósticos (`v1.7.1`)
 
 ### 9.1 Comandos da CLI
 - `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...] [--no-sourcemap]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`) e gera `<stem>.mjs.map` (salvo com `--no-sourcemap`).
@@ -837,6 +837,7 @@ load:main()
 - `trix dev <arquivo.txr> [--port 3000] [--no-sourcemap]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto (incluindo `.mjs.map`), monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
 - `trix lsp`: delega execução com `stdio` herdado para o binário `trix-lsp` (Language Server Protocol).
 - `trix desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]`: delega execução para o binário `trix-desktop` (casca desktop nativa com WebView sem servidor TCP).
+- `trix package <arquivo.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage|dir]`: delega para `trix-desktop --package ...` gerando um aplicativo distribuível autocontido (`--target dir` ou `.AppDir` / `.AppImage` no Linux).
 - `trix check [--json] [--target=node|--target=web] <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`), ou JSON determinístico em `stdout`:
   `{ "ok": bool, "file": "...", "diagnostics": [{ "code": "E0xx", "file": "...", "line": 1, "column": 1, "message": "...", "hint": "..." | null }] }`, retornando `exit 0` quando `ok: true` e `exit 1` quando `ok: false`.
 - `trix fmt <arquivo.txr>`: formata o arquivo in-place.
@@ -904,3 +905,28 @@ Implementada na crate isolada `crates/trix-desktop` usando `tao` + `wry` (WebKit
   - `window.trixDesktop.setTitle(title)` — atualiza o título da janela nativa.
   - `window.trixDesktop.close()` — fecha a janela e encerra o app.
   - `window.trixDesktop.storageSave(key, value)` / `window.trixDesktop.storageLoad(key)` — persistência local segura no diretório de dados do app com sanitização estrita de chave (apenas `[A-Za-z0-9_-]`, evitando path traversal).
+
+### 9.6 Empacotamento Nativo (`trix package`) (`v1.7.1`)
+Transforma qualquer projeto Trix (`--target=web` + assets estáticos) em um aplicativo distribuível com um único comando, mantendo o compilador principal `trix` com zero dependências externas:
+
+- **Modo runtime empacotado do `trix-desktop`:**
+  - Suporta `--resources <dir>` explícito ou autodetecção ao lado do executável (`trix-app.json` + pasta `resources/`).
+  - Quando em modo empacotado, **não exige** `.txr` nem recompilação em runtime: carrega `title`, `width`, `height` e `entry` de `trix-app.json` e serve `resources/` diretamente via protocolo `trix://localhost/...`.
+- **Cópia segura de assets:**
+  - Compila `<arquivo.txr>` com `--target=web` (via `generate_with_options`, preservando reescrita relativa de `extern` e Source Map v3 `dist/<stem>.mjs.map`).
+  - Copia `index.html`, `dist/<stem>.mjs` (e `.map`), CSS, módulos JS `extern`, imagens, fontes e subpastas de assets estáticos para `resources/`.
+  - Ignora explicitamente `.txr`, `.git/`, `target/`, `node_modules/` e o próprio diretório `--out` (evitando recursão ou vazamento de código-fonte).
+- **Alvo `--target dir` (portável):**
+  - Gera `<out>/<slug>/` contendo o executável `<slug>` (cópia de `trix-desktop`), `trix-app.json`, `resources/` e `trix-icon.png` (reusando o ícone oficial TX embutido).
+- **Alvo `--target appimage` (Linux):**
+  - Monta a estrutura completa `<out>/<slug>.AppDir/`:
+    - `AppRun` (permissão `0755`)
+    - `<slug>.desktop` (`Type=Application`, `Exec=`, `Icon=`, `StartupWMClass=`)
+    - `<slug>.png` e `.DirIcon`
+    - `usr/bin/<slug>`
+    - `usr/share/applications/<slug>.desktop`
+    - `usr/share/icons/hicolor/256x256/apps/<slug>.png` (ícone oficial TX)
+    - `usr/share/<slug>/resources/` e `usr/share/<slug>/trix-app.json`
+  - Se `appimagetool` estiver instalado no `PATH`, executa automaticamente para gerar `<out>/<slug>.AppImage`; caso contrário, mantém o `AppDir` pronto e imprime a instrução exata para gerar o `.AppImage`.
+- **Distribuição multiplataforma via CI (`.github/workflows/package.yml`):**
+  - Matriz `ubuntu-latest` (`.AppImage`), `windows-latest` (`.msi`) e `macos-latest` (`.dmg`) disparada em tags `v*` e `workflow_dispatch`.

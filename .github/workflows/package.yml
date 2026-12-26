@@ -1,0 +1,482 @@
+name: Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-linux:
+    name: Linux (AppImage)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux WebView dependencies (GTK / WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev
+
+      - name: Build trix and trix-desktop (release)
+        run: cargo build --release --bin trix --bin trix-desktop
+
+      - name: Test trix-desktop with -D warnings
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test -p trix-desktop
+
+      - name: Package modal_demo as AppImage (with tar.gz fallback)
+        id: pkg
+        run: |
+          set -euo pipefail
+          OUT_DIR="pkg-out"
+          APP_NAME="trix-modal-demo"
+          APP_TITLE="Trix Modal Demo"
+          ENTRY="examples/modal_demo/app.txr"
+          TOOL_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TOOL_DIR"' EXIT
+
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          HAS_APPIMAGETOOL=0
+          if curl -fsSL "$APPIMAGETOOL_URL" -o "${TOOL_DIR}/appimagetool-x86_64.AppImage"; then
+            chmod +x "${TOOL_DIR}/appimagetool-x86_64.AppImage"
+            cat > "${TOOL_DIR}/appimagetool" <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec "${TOOL_DIR}/appimagetool-x86_64.AppImage" --appimage-extract-and-run "\$@"
+          EOF
+            chmod +x "${TOOL_DIR}/appimagetool"
+            export PATH="${TOOL_DIR}:${PATH}"
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            export ARCH=x86_64
+            HAS_APPIMAGETOOL=1
+          else
+            echo "::warning::Failed to download appimagetool; will fall back to .tar.gz archive."
+          fi
+
+          ./target/release/trix package "$ENTRY" \
+            --name "$APP_NAME" \
+            --title "$APP_TITLE" \
+            --out "$OUT_DIR" \
+            --target appimage
+
+          ARTIFACT_PATH=""
+          RAW_APPIMAGE="${OUT_DIR}/${APP_NAME}.AppImage"
+          FINAL_APPIMAGE="${OUT_DIR}/${APP_NAME}-linux-x86_64.AppImage"
+          APPDIR="${OUT_DIR}/${APP_NAME}.AppDir"
+          FALLBACK_TAR="${OUT_DIR}/${APP_NAME}-linux-x86_64.tar.gz"
+
+          if [[ -s "$RAW_APPIMAGE" ]]; then
+            mv -f "$RAW_APPIMAGE" "$FINAL_APPIMAGE"
+            ARTIFACT_PATH="$FINAL_APPIMAGE"
+          elif [[ "$HAS_APPIMAGETOOL" -eq 1 && -d "$APPDIR" ]]; then
+            echo "::notice::Retrying AppImage creation via appimagetool --appimage-extract-and-run"
+            if ARCH=x86_64 "${TOOL_DIR}/appimagetool" "$APPDIR" "$FINAL_APPIMAGE" && [[ -s "$FINAL_APPIMAGE" ]]; then
+              ARTIFACT_PATH="$FINAL_APPIMAGE"
+            else
+              echo "::warning::appimagetool failed; falling back to .tar.gz archive."
+            fi
+          fi
+
+          if [[ -z "$ARTIFACT_PATH" ]]; then
+            if [[ -d "$APPDIR" ]]; then
+              tar -czf "$FALLBACK_TAR" -C "$OUT_DIR" "${APP_NAME}.AppDir"
+            else
+              ./target/release/trix package "$ENTRY" \
+                --name "$APP_NAME" \
+                --title "$APP_TITLE" \
+                --out "$OUT_DIR" \
+                --target dir
+              tar -czf "$FALLBACK_TAR" -C "$OUT_DIR" "$APP_NAME"
+            fi
+            ARTIFACT_PATH="$FALLBACK_TAR"
+          fi
+
+          ARTIFACT_NAME="$(basename "$ARTIFACT_PATH")"
+          echo "artifact_path=${ARTIFACT_PATH}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "$ARTIFACT_PATH"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.artifact_name }}
+          path: ${{ steps.pkg.outputs.artifact_path }}
+          if-no-files-found: error
+
+      - name: Attach Linux artifact to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          ARTIFACT_PATH: ${{ steps.pkg.outputs.artifact_path }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$ARTIFACT_PATH" --clobber
+
+  package-windows:
+    name: Windows (MSI)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build trix and trix-desktop (release)
+        shell: pwsh
+        run: cargo build --release --bin trix --bin trix-desktop
+
+      - name: Package modal_demo as MSI (with zip fallback)
+        id: pkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $outDir = "pkg-out"
+          $appName = "trix-modal-demo"
+          $appTitle = "Trix Modal Demo"
+          $entry = "examples\modal_demo\app.txr"
+          $srcDir = Join-Path $outDir $appName
+          $msiPath = Join-Path $outDir "${appName}-windows-x86_64.msi"
+          $zipPath = Join-Path $outDir "${appName}-windows-x86_64.zip"
+          $upgradeCode = "4B8E9C1A-7F32-4D56-9A2B-1C3E5F7A9B0D"
+
+          if (Test-Path $outDir) {
+            Remove-Item -Recurse -Force $outDir
+          }
+          New-Item -ItemType Directory -Path $outDir | Out-Null
+
+          & .\target\release\trix.exe package $entry `
+            --name $appName `
+            --title $appTitle `
+            --out $outDir `
+            --target dir
+          if ($LASTEXITCODE -ne 0) {
+            throw "trix.exe package failed with exit code $LASTEXITCODE"
+          }
+
+          $version = "0.0.0"
+          $refName = $env:GITHUB_REF_NAME
+          if ($refName -and $refName -match '^v?(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+          } elseif (Test-Path "Cargo.toml") {
+            $cargoContent = Get-Content "Cargo.toml" -Raw
+            if ($cargoContent -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)') {
+              $version = $Matches[1]
+            }
+          }
+
+          $artifactPath = $null
+
+          $wixV4 = Get-Command "wix" -ErrorAction SilentlyContinue
+          if ($wixV4) {
+            Write-Host "Found WiX CLI: $($wixV4.Source)"
+            try {
+              $dirCounter = 0
+              $compCounter = 0
+              $fileCounter = 0
+              $componentRefs = New-Object System.Collections.Generic.List[string]
+              $xmlLines = New-Object System.Collections.Generic.List[string]
+
+              function Add-DirXml([string]$Path, [int]$Indent) {
+                $pad = " " * $Indent
+                foreach ($file in (Get-ChildItem -LiteralPath $Path -File | Sort-Object Name)) {
+                  $script:compCounter++
+                  $script:fileCounter++
+                  $compId = "c_$($script:compCounter)"
+                  $fileId = "f_$($script:fileCounter)"
+                  $escapedSrc = [System.Security.SecurityElement]::Escape($file.FullName)
+                  $escapedName = [System.Security.SecurityElement]::Escape($file.Name)
+                  $script:componentRefs.Add($compId)
+                  $script:xmlLines.Add("${pad}<Component Id=""$compId"" Guid=""*"">")
+                  $script:xmlLines.Add("${pad}  <File Id=""$fileId"" Source=""$escapedSrc"" Name=""$escapedName"" KeyPath=""yes"" />")
+                  $script:xmlLines.Add("${pad}</Component>")
+                }
+                foreach ($sub in (Get-ChildItem -LiteralPath $Path -Directory | Sort-Object Name)) {
+                  $script:dirCounter++
+                  $dirId = "d_$($script:dirCounter)"
+                  $escapedDir = [System.Security.SecurityElement]::Escape($sub.Name)
+                  $script:xmlLines.Add("${pad}<Directory Id=""$dirId"" Name=""$escapedDir"">")
+                  Add-DirXml -Path $sub.FullName -Indent ($Indent + 2)
+                  $script:xmlLines.Add("${pad}</Directory>")
+                }
+              }
+
+              $resolvedSrc = (Resolve-Path -LiteralPath $srcDir).Path
+              Add-DirXml -Path $resolvedSrc -Indent 8
+
+              $featureRefs = ($componentRefs | ForEach-Object { "      <ComponentRef Id=""$_"" />" }) -join "`n"
+              $bodyXml = $xmlLines -join "`n"
+              $escapedTitle = [System.Security.SecurityElement]::Escape($appTitle)
+              $wxsPath = Join-Path $outDir "product-v4.wxs"
+              $wxsContent = @"
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="$escapedTitle" Manufacturer="Trix" Version="$version" UpgradeCode="$upgradeCode" Scope="perMachine">
+              <MajorUpgrade DowngradeErrorMessage="A newer version of $escapedTitle is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <StandardDirectory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="$escapedTitle">
+          $bodyXml
+                </Directory>
+              </StandardDirectory>
+              <Feature Id="MainFeature" Title="$escapedTitle" Level="1">
+          $featureRefs
+              </Feature>
+            </Package>
+          </Wix>
+          "@
+              Set-Content -LiteralPath $wxsPath -Value $wxsContent -Encoding UTF8
+              & $wixV4.Source build -o $msiPath $wxsPath
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $msiPath) -and (Get-Item $msiPath).Length -gt 0) {
+                $artifactPath = $msiPath
+              } else {
+                Write-Warning "wix build exited with code $LASTEXITCODE; trying WiX v3 or .zip fallback."
+              }
+            } catch {
+              Write-Warning "WiX v4 packaging failed: $_"
+            }
+          }
+
+          if (-not $artifactPath) {
+            $wixV3Bin = $null
+            $heatCmd = Get-Command "heat.exe" -ErrorAction SilentlyContinue
+            if ($heatCmd) {
+              $wixV3Bin = Split-Path -Parent $heatCmd.Source
+            } else {
+              $candidates = Get-ChildItem -Path "C:\Program Files (x86)\WiX Toolset v*\bin" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+              foreach ($cand in $candidates) {
+                if ((Test-Path (Join-Path $cand.FullName "heat.exe")) -and
+                    (Test-Path (Join-Path $cand.FullName "candle.exe")) -and
+                    (Test-Path (Join-Path $cand.FullName "light.exe"))) {
+                  $wixV3Bin = $cand.FullName
+                  break
+                }
+              }
+            }
+
+            if ($wixV3Bin) {
+              Write-Host "Found WiX v3 tools at: $wixV3Bin"
+              try {
+                $heat = Join-Path $wixV3Bin "heat.exe"
+                $candle = Join-Path $wixV3Bin "candle.exe"
+                $light = Join-Path $wixV3Bin "light.exe"
+                $resolvedSrc = (Resolve-Path -LiteralPath $srcDir).Path
+                $filesWxs = Join-Path $outDir "files-v3.wxs"
+                $productWxs = Join-Path $outDir "product-v3.wxs"
+                $filesObj = Join-Path $outDir "files-v3.wixobj"
+                $productObj = Join-Path $outDir "product-v3.wixobj"
+                $escapedTitle = [System.Security.SecurityElement]::Escape($appTitle)
+
+                $productContent = @"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*" Name="$escapedTitle" Language="1033" Version="$version" Manufacturer="Trix" UpgradeCode="$upgradeCode">
+              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+              <MajorUpgrade DowngradeErrorMessage="A newer version of $escapedTitle is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <Feature Id="MainFeature" Title="$escapedTitle" Level="1">
+                <ComponentGroupRef Id="AppFiles" />
+              </Feature>
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="$escapedTitle" />
+                </Directory>
+              </Directory>
+            </Product>
+          </Wix>
+          "@
+                Set-Content -LiteralPath $productWxs -Value $productContent -Encoding UTF8
+
+                & $heat dir $resolvedSrc -cg AppFiles -dr INSTALLFOLDER -gg -sfrag -srd -sreg -var var.SourceDir -out $filesWxs
+                if ($LASTEXITCODE -ne 0) { throw "heat.exe failed with code $LASTEXITCODE" }
+
+                & $candle -arch x64 "-dSourceDir=$resolvedSrc" -o $productObj $productWxs
+                if ($LASTEXITCODE -ne 0) { throw "candle.exe (product) failed with code $LASTEXITCODE" }
+
+                & $candle -arch x64 "-dSourceDir=$resolvedSrc" -o $filesObj $filesWxs
+                if ($LASTEXITCODE -ne 0) { throw "candle.exe (files) failed with code $LASTEXITCODE" }
+
+                & $light -o $msiPath $productObj $filesObj
+                if ($LASTEXITCODE -ne 0) { throw "light.exe failed with code $LASTEXITCODE" }
+
+                if ((Test-Path $msiPath) -and (Get-Item $msiPath).Length -gt 0) {
+                  $artifactPath = $msiPath
+                }
+              } catch {
+                Write-Warning "WiX v3 packaging failed: $_; falling back to portable .zip."
+              }
+            }
+          }
+
+          if (-not $artifactPath) {
+            Write-Warning "No working WiX installation produced an MSI; creating portable .zip archive."
+            Compress-Archive -Path (Join-Path $srcDir "*") -DestinationPath $zipPath -Force
+            $artifactPath = $zipPath
+          }
+
+          $artifactName = Split-Path -Leaf $artifactPath
+          "artifact_path=$artifactPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          Get-Item $artifactPath | Format-Table Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.artifact_name }}
+          path: ${{ steps.pkg.outputs.artifact_path }}
+          if-no-files-found: error
+
+      - name: Attach Windows artifact to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          ARTIFACT_PATH: ${{ steps.pkg.outputs.artifact_path }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          gh release upload "$env:RELEASE_TAG" "$env:ARTIFACT_PATH" --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed with exit code $LASTEXITCODE"
+          }
+
+  package-macos:
+    name: macOS (DMG)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build trix and trix-desktop (release)
+        run: cargo build --release --bin trix --bin trix-desktop
+
+      - name: Package modal_demo as DMG
+        id: pkg
+        run: |
+          set -euo pipefail
+          OUT_DIR="pkg-out"
+          APP_NAME="trix-modal-demo"
+          APP_TITLE="Trix Modal Demo"
+          BUNDLE_NAME="TrixModalDemo.app"
+          ENTRY="examples/modal_demo/app.txr"
+          SRC_DIR="${OUT_DIR}/${APP_NAME}"
+          DMG_ROOT="${OUT_DIR}/dmg-root"
+          APP_DIR="${DMG_ROOT}/${BUNDLE_NAME}"
+          ARCH="$(uname -m)"
+          DMG_PATH="${OUT_DIR}/${APP_NAME}-macos-${ARCH}.dmg"
+
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          ./target/release/trix package "$ENTRY" \
+            --name "$APP_NAME" \
+            --title "$APP_TITLE" \
+            --out "$OUT_DIR" \
+            --target dir
+
+          APP_VERSION="0.0.0"
+          if [[ "${GITHUB_REF_NAME:-}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            APP_VERSION="${BASH_REMATCH[1]}"
+          elif [[ -f "Cargo.toml" ]]; then
+            DETECTED_VERSION="$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml | head -n 1)"
+            if [[ -n "$DETECTED_VERSION" ]]; then
+              APP_VERSION="$DETECTED_VERSION"
+            fi
+          fi
+
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+
+          cp "${SRC_DIR}/${APP_NAME}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+          chmod 0755 "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+
+          # Place trix-app.json and resources/ beside the executable for autodetection (SPEC.md §9.6).
+          if [[ -f "${SRC_DIR}/trix-app.json" ]]; then
+            cp "${SRC_DIR}/trix-app.json" "${APP_DIR}/Contents/MacOS/trix-app.json"
+          fi
+          if [[ -d "${SRC_DIR}/resources" ]]; then
+            cp -R "${SRC_DIR}/resources" "${APP_DIR}/Contents/MacOS/resources"
+          fi
+          if [[ -f "${SRC_DIR}/trix-icon.png" ]]; then
+            cp "${SRC_DIR}/trix-icon.png" "${APP_DIR}/Contents/Resources/trix-icon.png"
+          fi
+
+          cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>${APP_TITLE}</string>
+            <key>CFBundleDisplayName</key>
+            <string>${APP_TITLE}</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.trix-lang.modal-demo</string>
+            <key>CFBundleVersion</key>
+            <string>${APP_VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${APP_VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>${APP_NAME}</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          ln -s /Applications "${DMG_ROOT}/Applications"
+
+          hdiutil create \
+            -volname "$APP_TITLE" \
+            -srcfolder "$DMG_ROOT" \
+            -ov \
+            -format UDZO \
+            "$DMG_PATH"
+
+          ARTIFACT_NAME="$(basename "$DMG_PATH")"
+          echo "artifact_path=${DMG_PATH}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "$DMG_PATH"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.artifact_name }}
+          path: ${{ steps.pkg.outputs.artifact_path }}
+          if-no-files-found: error
+
+      - name: Attach macOS artifact to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          ARTIFACT_PATH: ${{ steps.pkg.outputs.artifact_path }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$ARTIFACT_PATH" --clobber

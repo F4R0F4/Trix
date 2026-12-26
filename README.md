@@ -11,7 +11,14 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.7.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.7.1`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+
+## Destaques da v1.7.1
+
+- **Empacotamento Nativo de Aplicativos (`trix package`):**
+  - Gere aplicativos desktop distribuíveis autocontidos direto de qualquer projeto `.txr`: `trix package examples/modal_demo/app.txr --name "Trix Modal Demo" --target dir` (pasta portável) ou `--target appimage` (AppDir / `.AppImage` no Linux, com `AppRun`, `.desktop` e ícone oficial TX).
+  - Modo standalone em `trix-desktop`: detecta `trix-app.json` + `resources/` automaticamente sem expor arquivos `.txr` no pacote final.
+  - Workflow multiplataforma [`.github/workflows/package.yml`](./.github/workflows/package.yml) para empacotar `.AppImage` (Linux), `.msi` (Windows) e `.dmg` (macOS) automaticamente em tags `v*`.
 
 ## Destaques da v1.7.0
 
@@ -130,6 +137,10 @@ cargo run -- lsp
 
 # Janela desktop nativa WebView (localiza trix-desktop ao lado de trix ou no PATH)
 cargo run -- desktop examples/desktop_demo/app.txr --title "Trix Desktop Demo" --width 1024 --height 720
+
+# Empacotar como aplicativo nativo distribuível (--target dir | --target appimage)
+cargo run -- package examples/modal_demo/app.txr --name "Trix Modal Demo" --title "Trix Modal Demo" --out ./dist-pkg --target dir
+cargo run -- package examples/modal_demo/app.txr --name "Trix Modal Demo" --title "Trix Modal Demo" --out ./dist-pkg --target appimage
 
 # Servidor dev com --target=web e live reload (padrão: porta 3000)
 cargo run -- dev examples/web_demo/app.txr --port 3000

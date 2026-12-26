@@ -1,6 +1,6 @@
-# Trix `v1.7.0` — Referência Rápida da Linguagem
+# Trix `v1.7.1` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.7.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.7.1` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -312,6 +312,7 @@ try (
 | `trix dev <arq.txr> [--port <n>] [--no-sourcemap]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, emissão de `.mjs.map`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
 | `trix lsp` | Inicia o servidor LSP oficial (`trix-lsp`, localizado ao lado de `trix` ou no `PATH`) via `stdio` |
 | `trix desktop <arq.txr> [--title "..."] [--width 1024] [--height 720]` | Abre o app em janela desktop nativa (`trix-desktop`) via WebView com protocolo `trix://` e ponte IPC `window.trixDesktop` |
+| `trix package <arq.txr> [--name "..."] [--title "..."] [--width 1024] [--height 720] [--out <dir>] [--target appimage\|dir]` | Empacota o projeto como aplicativo desktop nativo distribuível (`--target dir` ou `.AppDir`/`.AppImage` no Linux, via `trix-desktop --package`) |
 | `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
 | `trix check --json [--target=node\|--target=web] <arq.txr>` | Mesmo que `check`, emitindo apenas JSON estruturado em `stdout` (`ok`, `file`, `diagnostics`) |
 | `trix fmt <arq.txr>` | Formata in-place (só reescreve se mudou) |
@@ -322,9 +323,15 @@ try (
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
 
-### Arquitetura Workspace, Language Server `trix-lsp` e Desktop Nativo `trix-desktop` (`v1.4.0`–`v1.5.0`)
+### Arquitetura Workspace, Language Server `trix-lsp`, Desktop Nativo e Empacotamento (`v1.4.0`–`v1.7.1`)
 
 - **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop"]`. O compilador `trix` na raiz permanece **100% livre de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`).
+- **Empacotamento Nativo (`trix package`, `v1.7.1`):**
+  - Delega para `trix-desktop --package ...`, compilando `<arq.txr>` em `--target=web` (com rebase de `extern` relativo e Source Map v3) e copiando `index.html`, `dist/*.mjs(.map)` e assets estáticos para `resources/` (excluindo `.txr`, `.git/`, `target/`, `node_modules/` e `--out`).
+  - `--target dir` gera uma pasta portável `<out>/<slug>/` com executável `<slug>`, `trix-app.json`, `resources/` e `trix-icon.png`.
+  - `--target appimage` (Linux) monta `<out>/<slug>.AppDir/` (`AppRun` executável, `.desktop` com `Exec=`/`Icon=`/`StartupWMClass=`, ícone TX em `usr/share/icons/hicolor/256x256/apps/` + `.DirIcon`, `usr/bin/<slug>` e `usr/share/<slug>/`) e invoca `appimagetool` automaticamente se presente no `PATH`.
+  - Modo standalone: ao abrir sem argumentos, `trix-desktop` detecta `trix-app.json` + `resources/` ao lado do executável ou em `../share/<slug>/`.
+  - Pipeline CI `.github/workflows/package.yml` gera `.AppImage` (Linux), `.msi` (Windows) e `.dmg` (macOS) automaticamente em tags `v*`.
 - **Casca Desktop Nativa (`trix-desktop` / `trix desktop`, `v1.5.0`):**
   - Compila automaticamente o `.txr` de entrada em `--target=web` para `<dir>/dist/<stem>.mjs` usando a biblioteca local `trix`.
   - Abre uma janela nativa configurável (`--title`, `--width`, `--height`; DevTools habilitado em builds debug) servindo os arquivos estáticos da pasta do projeto via **custom protocol `trix://localhost/...`** (zero portas TCP / sem servidor HTTP), com decodificação `%XX`, MIME types adequados e proteção contra path traversal (`403 Forbidden`).
