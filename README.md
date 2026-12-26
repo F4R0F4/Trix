@@ -203,9 +203,33 @@ trix check examples/task_manager/main.txr
 trix run examples/task_manager/main.txr
 ```
 
+## Performance / Benchmarks
+
+Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 3 execuções, `fib(38)` + primos até `200.000`):
+
+- **Zero overhead sobre JS puro:** funções puras `fn` compilam para JS síncrono monomórfico com tree-shaking do runtime (`v1.3.0`).
+- **Build instantâneo:** **~2–5 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
+- **~12×–17× mais rápida que Python 3.14** (Node.js / Bun), ~5× sobre Lua 5.5 e ~30×–42× sobre Perl 5.44.
+
+| Linguagem / Runtime | `fib(38)` (ms) | Primos ≤ 200k (ms) | Total (ms) | Build (ms) | vs Trix (Node.js) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C (`gcc -O3`) | 44.52 | 11.80 | 56.32 | 190.03 | 0.16x |
+| Rust (`rustc -C opt-level=3`) | 96.73 | 12.10 | 108.84 | 316.99 | 0.30x |
+| Go (`go build`) | 169.99 | 21.94 | 191.94 | 2989.89 | 0.53x |
+| LuaJIT (`2.1`) | 213.99 | 13.34 | 227.33 | — | 0.63x |
+| JavaScript (`Bun 1.4.5`) | 229.68 | 20.14 | 249.81 | — | 0.69x |
+| **Trix (`Bun 1.4.5`)** | **237.04** | **20.15** | **257.19** | **5.26** | **0.71x** |
+| **Trix (`Node.js v26.15.0`)** | **321.68** | **41.40** | **363.08** | **2.24** | **1.00x** |
+| Lua (`5.5.1`) | 1831.33 | 94.23 | 1925.56 | — | 5.30x |
+| Python 3 (`3.14.10`) | 3897.55 | 404.78 | 4302.33 | — | 11.85x |
+| Perl (`5.44.0`) | 10652.37 | 258.88 | 10911.25 | — | 30.05x |
+
+> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabela completa (13 alvos), versões exatas e código `.txr` em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
+
 ## Documentação e Exemplos
 
 - **Referência rápida da linguagem (`v1.6.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Benchmarks de velocidade:** [docs/BENCHMARKS.md](./docs/BENCHMARKS.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
