@@ -24,6 +24,7 @@ pub fn check_let_cycles(
             TopLevelItem::VarsBlock(_)
             | TopLevelItem::FnDef(_)
             | TopLevelItem::StructDef(_)
+            | TopLevelItem::ExternBlock(_)
             | TopLevelItem::Import { .. } => {}
             TopLevelItem::Block(block) => {
                 collect_stmts(&block.body, false, &mut deps, &mut target_spans, &mut errors)

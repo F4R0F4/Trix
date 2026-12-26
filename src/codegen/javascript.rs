@@ -1,7 +1,23 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use crate::codegen::sourcemap::SourceMapBuilder;
 use crate::lexer::Span;
 use crate::parser::ast::*;
 use crate::semantic::SemanticContext;
+
+#[derive(Debug, Clone)]
+pub struct GeneratedJs {
+    pub code: String,
+    pub source_map: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct CodegenOptions<'a> {
+    pub source_map: bool,
+    pub generated_file: Option<String>,
+    pub output_dir: Option<PathBuf>,
+    pub loader_source_map: Option<&'a crate::loader::SourceMap>,
+}
 
 pub fn generate(program: &Program, ctx: &SemanticContext) -> String {
     generate_for_target(program, ctx, crate::Target::Node)
@@ -12,14 +28,68 @@ pub fn generate_for_target(
     ctx: &SemanticContext,
     target: crate::Target,
 ) -> String {
+    generate_with_options(program, ctx, target, &CodegenOptions::default()).code
+}
+
+pub fn generate_with_options<'a>(
+    program: &Program,
+    ctx: &SemanticContext,
+    target: crate::Target,
+    options: &CodegenOptions<'a>,
+) -> GeneratedJs {
     let usage = RuntimeUsage::scan(program);
-    let mut out = String::new();
+    let generated_file = options
+        .generated_file
+        .clone()
+        .unwrap_or_else(|| "output.mjs".to_string());
+    let mut writer = CodeWriter::new(
+        if options.source_map {
+            Some(SourceMapBuilder::new(generated_file.clone()))
+        } else {
+            None
+        },
+        options.loader_source_map,
+        options.output_dir.as_deref(),
+    );
 
     // Runtime modular (tree-shaking) conforme alvo (`node` | `web`)
-    let runtime = emit_runtime(&usage, target);
-    if !runtime.is_empty() {
-        out.push_str(&runtime);
-        out.push('\n');
+    let (node_imports, runtime_helpers) = emit_runtime(&usage, target);
+    let mut emitted_imports = false;
+    if !node_imports.is_empty() {
+        writer.push_str(&node_imports);
+        writer.push_str("\n");
+        emitted_imports = true;
+    }
+
+    // Imports de módulos externos (`extern '<specifier>' as <alias>`) após imports `node:*`
+    let mut seen_externs = HashSet::new();
+    for item in &program.items {
+        if let TopLevelItem::ExternBlock(ext) = item {
+            if !seen_externs.insert(ext.alias.as_str()) {
+                continue;
+            }
+            let resolved = resolve_extern_specifier(
+                &ext.specifier,
+                ext.span,
+                options.output_dir.as_deref(),
+                options.loader_source_map,
+            );
+            let escaped = escape_single_quoted(&resolved);
+            writer.mark(ext.span);
+            writer.push_str(&format!(
+                "import * as _ext_{} from '{escaped}';\n",
+                ext.alias
+            ));
+            emitted_imports = true;
+        }
+    }
+    if emitted_imports {
+        writer.push_str("\n");
+    }
+
+    if !runtime_helpers.is_empty() {
+        writer.push_str(&runtime_helpers);
+        writer.push_str("\n");
     }
 
     // Funções fábrica para valores padrão de structs
@@ -34,12 +104,13 @@ pub fn generate_for_target(
             .map(|(fname, fty)| format!("{fname}: {}", default_value_js(fty)))
             .collect::<Vec<_>>()
             .join(", ");
+        writer.mark(info.span);
         if fields_js.is_empty() {
-            out.push_str(&format!(
+            writer.push_str(&format!(
                 "function _default_{name}() {{\n  return {{}};\n}}\n\n"
             ));
         } else {
-            out.push_str(&format!(
+            writer.push_str(&format!(
                 "function _default_{name}() {{\n  return {{ {fields_js} }};\n}}\n\n"
             ));
         }
@@ -47,7 +118,7 @@ pub fn generate_for_target(
 
     // Estado global reativo (vars) + getters lazy (let)
     let let_targets: HashSet<String> = ctx.let_deps.keys().cloned().collect();
-    out.push_str("const state = {\n");
+    writer.push_str("const state = {\n");
     let mut vars: Vec<(&String, &crate::semantic::symbols::VarInfo)> =
         ctx.symbols.vars.iter().collect();
     vars.sort_by_key(|(name, _)| *name);
@@ -56,7 +127,9 @@ pub fn generate_for_target(
             continue; // será emitido como getter se houver fórmula let
         }
         let default_val = default_value_js(&info.var_type);
-        out.push_str(&format!("  {name}: {default_val},\n"));
+        writer.push_str("  ");
+        writer.mark(info.span);
+        writer.push_str(&format!("{name}: {default_val},\n"));
     }
 
     // Coleta fórmulas `let` para emitir como getters reativos
@@ -68,20 +141,23 @@ pub fn generate_for_target(
             TopLevelItem::VarsBlock(_)
             | TopLevelItem::FnDef(_)
             | TopLevelItem::StructDef(_)
+            | TopLevelItem::ExternBlock(_)
             | TopLevelItem::Import { .. } => {}
         }
     }
     let empty_locals = HashSet::new();
-    for (target, expr) in formulas {
-        out.push_str(&format!(
-            "  get {target}() {{ return {}; }},\n",
+    for (target_name, expr, span) in formulas {
+        writer.push_str("  ");
+        writer.mark(span);
+        writer.push_str(&format!(
+            "get {target_name}() {{ return {}; }},\n",
             emit_expr(expr, &empty_locals, &struct_names, ctx, false)
         ));
     }
-    out.push_str("};\n\n");
+    writer.push_str("};\n\n");
 
     // Mapa de blocos ativos (nome -> AbortController) para load idempotente e kill com cancelamento real
-    out.push_str("const _active = new Map();\n\n");
+    writer.push_str("const _active = new Map();\n\n");
 
     let mut loop_counter = 0usize;
 
@@ -98,9 +174,11 @@ pub fn generate_for_target(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            out.push_str(&format!("function _fn_{}({params_js}) {{\n", f.name));
+            writer.mark(f.span);
+            writer.push_str(&format!("function _fn_{}({params_js}) {{\n", f.name));
             for stmt in &f.body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    &mut writer,
                     stmt,
                     "",
                     false,
@@ -109,9 +187,9 @@ pub fn generate_for_target(
                     &mut locals,
                     &struct_names,
                     ctx,
-                ));
+                );
             }
-            out.push_str("}\n\n");
+            writer.push_str("}\n\n");
         }
     }
 
@@ -128,16 +206,18 @@ pub fn generate_for_target(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            out.push_str(&format!(
+            writer.mark(block.span);
+            writer.push_str(&format!(
                 "async function _block_{}({params_js}) {{\n",
                 block.name
             ));
-            out.push_str(&format!("  if (_active.has(\"{}\")) return;\n", block.name));
-            out.push_str("  const _ctrl = new AbortController();\n");
-            out.push_str(&format!("  _active.set(\"{}\", _ctrl);\n", block.name));
-            out.push_str("  try {\n");
+            writer.push_str(&format!("  if (_active.has(\"{}\")) return;\n", block.name));
+            writer.push_str("  const _ctrl = new AbortController();\n");
+            writer.push_str(&format!("  _active.set(\"{}\", _ctrl);\n", block.name));
+            writer.push_str("  try {\n");
             for stmt in &block.body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    &mut writer,
                     stmt,
                     &block.name,
                     true,
@@ -146,15 +226,15 @@ pub fn generate_for_target(
                     &mut locals,
                     &struct_names,
                     ctx,
-                ));
+                );
             }
-            out.push_str("  } finally {\n");
-            out.push_str(&format!(
+            writer.push_str("  } finally {\n");
+            writer.push_str(&format!(
                 "    if (_active.get(\"{}\") === _ctrl) _active.delete(\"{}\");\n",
                 block.name, block.name
             ));
-            out.push_str("  }\n");
-            out.push_str("}\n\n");
+            writer.push_str("  }\n");
+            writer.push_str("}\n\n");
         }
     }
 
@@ -162,11 +242,12 @@ pub fn generate_for_target(
     let needs_entry = usage.has_entry_stmts
         || (target == crate::Target::Node && usage.uses_console_read);
     if needs_entry {
-        out.push_str("async function _entry() {\n");
+        writer.push_str("async function _entry() {\n");
         let mut entry_locals = HashSet::new();
         for item in &program.items {
             if let TopLevelItem::Stmt(stmt) = item {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    &mut writer,
                     stmt,
                     "",
                     false,
@@ -175,14 +256,14 @@ pub fn generate_for_target(
                     &mut entry_locals,
                     &struct_names,
                     ctx,
-                ));
+                );
             }
         }
         if target == crate::Target::Node && usage.uses_console_read {
-            out.push_str("  _console.close();\n");
+            writer.push_str("  _console.close();\n");
         }
-        out.push_str("}\n\n");
-        out.push_str("await _entry();\n");
+        writer.push_str("}\n\n");
+        writer.push_str("await _entry();\n");
     }
 
     if target == crate::Target::Web {
@@ -207,40 +288,258 @@ pub fn generate_for_target(
         fn_names.sort_unstable();
 
         if needs_entry {
-            out.push('\n');
+            writer.push_str("\n");
         }
 
         if block_names.is_empty() {
-            out.push_str("export const load = {};\n\n");
-            out.push_str("export const kill = {};\n\n");
+            writer.push_str("export const load = {};\n\n");
+            writer.push_str("export const kill = {};\n\n");
         } else {
-            out.push_str("export const load = {\n");
+            writer.push_str("export const load = {\n");
             for name in &block_names {
-                out.push_str(&format!("  {name}: (...args) => _block_{name}(...args),\n"));
+                writer.push_str(&format!("  {name}: (...args) => _block_{name}(...args),\n"));
             }
-            out.push_str("};\n\n");
+            writer.push_str("};\n\n");
 
-            out.push_str("export const kill = {\n");
+            writer.push_str("export const kill = {\n");
             for name in &block_names {
-                out.push_str(&format!(
+                writer.push_str(&format!(
                     "  {name}: () => {{ _active.get(\"{name}\")?.abort(); _active.delete(\"{name}\"); }},\n"
                 ));
             }
-            out.push_str("};\n\n");
+            writer.push_str("};\n\n");
         }
 
         if fn_names.is_empty() {
-            out.push_str("export { state };\n");
+            writer.push_str("export { state };\n");
         } else {
             let mut exports = vec!["state".to_string()];
             for name in &fn_names {
                 exports.push(format!("_fn_{name} as {name}"));
             }
-            out.push_str(&format!("export {{ {} }};\n", exports.join(", ")));
+            writer.push_str(&format!("export {{ {} }};\n", exports.join(", ")));
         }
     }
 
+    let source_map = if options.source_map {
+        writer.push_str(&format!("\n//# sourceMappingURL={generated_file}.map\n"));
+        writer.builder.as_ref().map(SourceMapBuilder::to_json)
+    } else {
+        None
+    };
+
+    GeneratedJs {
+        code: writer.buf,
+        source_map,
+    }
+}
+
+struct CodeWriter<'a> {
+    buf: String,
+    line: usize,
+    col: usize,
+    builder: Option<SourceMapBuilder>,
+    loader_source_map: Option<&'a crate::loader::SourceMap>,
+    output_dir: Option<&'a Path>,
+    source_indices: HashMap<String, usize>,
+    line_starts: HashMap<usize, Vec<usize>>,
+}
+
+impl<'a> CodeWriter<'a> {
+    fn new(
+        builder: Option<SourceMapBuilder>,
+        loader_source_map: Option<&'a crate::loader::SourceMap>,
+        output_dir: Option<&'a Path>,
+    ) -> Self {
+        Self {
+            buf: String::new(),
+            line: 0,
+            col: 0,
+            builder,
+            loader_source_map,
+            output_dir,
+            source_indices: HashMap::new(),
+            line_starts: HashMap::new(),
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        if self.builder.is_some() {
+            for ch in s.chars() {
+                if ch == '\n' {
+                    self.line += 1;
+                    self.col = 0;
+                } else {
+                    self.col += ch.len_utf16();
+                }
+            }
+        }
+        self.buf.push_str(s);
+    }
+
+    fn mark(&mut self, span: Span) {
+        let (Some(builder), Some(lsm)) = (self.builder.as_mut(), self.loader_source_map) else {
+            return;
+        };
+        let Some((entry, local_span)) = lsm.locate_span(span) else {
+            return;
+        };
+
+        let source_idx = if let Some(&idx) = self.source_indices.get(&entry.path) {
+            idx
+        } else {
+            let display_name = match self.output_dir {
+                Some(out_dir) => relative_path_posix(out_dir, Path::new(&entry.path)),
+                None => path_to_posix(Path::new(&entry.path)),
+            };
+            let idx = builder.add_source(display_name, entry.source.clone());
+            self.source_indices.insert(entry.path.clone(), idx);
+            self.line_starts
+                .insert(idx, compute_line_starts(&entry.source));
+            idx
+        };
+
+        let starts = self.line_starts.get(&source_idx).expect("cached line starts");
+        let (orig_line, orig_col) = offset_to_line_col_0based(&entry.source, starts, local_span.start);
+        builder.add_mapping(self.line, self.col, source_idx, orig_line, orig_col);
+    }
+}
+
+fn compute_line_starts(source: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (idx, b) in source.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn offset_to_line_col_0based(source: &str, line_starts: &[usize], byte_offset: usize) -> (usize, usize) {
+    let mut offset = byte_offset.min(source.len());
+    while offset > 0 && !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let line_idx = match line_starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    let line_start = line_starts[line_idx];
+    let col_utf16: usize = source[line_start..offset].chars().map(char::len_utf16).sum();
+    (line_idx, col_utf16)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let abs = if path.is_relative() {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
     out
+}
+
+fn path_to_posix(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[allow(dead_code)]
+fn resolve_for_rel(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let norm = normalize_lexical(path);
+    if let Some(parent) = norm.parent() {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            if let Some(name) = norm.file_name() {
+                return canon_parent.join(name);
+            }
+        }
+    }
+    norm
+}
+
+fn relative_path_posix(from_dir: &Path, to_path: &Path) -> String {
+    let from = resolve_for_rel(from_dir);
+    let to = resolve_for_rel(to_path);
+
+    let from_comps: Vec<Component<'_>> = from.components().collect();
+    let to_comps: Vec<Component<'_>> = to.components().collect();
+
+    let mut common = 0usize;
+    while common < from_comps.len()
+        && common < to_comps.len()
+        && from_comps[common] == to_comps[common]
+    {
+        common += 1;
+    }
+
+    if common == 0 {
+        return path_to_posix(&to);
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    for comp in &from_comps[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            parts.push("..".to_string());
+        }
+    }
+    for comp in &to_comps[common..] {
+        if let Component::Normal(s) = comp {
+            parts.push(s.to_string_lossy().into_owned());
+        }
+    }
+
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn resolve_extern_specifier(
+    specifier: &str,
+    span: Span,
+    output_dir: Option<&Path>,
+    loader_source_map: Option<&crate::loader::SourceMap>,
+) -> String {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
+        return specifier.to_string();
+    }
+    let (Some(out_dir), Some(lsm)) = (output_dir, loader_source_map) else {
+        return specifier.to_string();
+    };
+    let Some((entry, _)) = lsm.locate_span(span) else {
+        return specifier.to_string();
+    };
+    let decl_dir = Path::new(&entry.path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let target = decl_dir.join(specifier);
+    let rel = relative_path_posix(out_dir, &target);
+    if rel.starts_with("./") || rel.starts_with("../") || Path::new(&rel).is_absolute() {
+        rel
+    } else {
+        format!("./{rel}")
+    }
+}
+
+fn escape_single_quoted(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
 #[derive(Debug, Default)]
@@ -266,7 +565,7 @@ impl RuntimeUsage {
         let mut usage = Self::default();
         for item in &program.items {
             match item {
-                TopLevelItem::Import { .. } => {}
+                TopLevelItem::Import { .. } | TopLevelItem::ExternBlock(_) => {}
                 TopLevelItem::VarsBlock(decls) => {
                     for decl in decls {
                         usage.scan_type(&decl.var_type);
@@ -502,7 +801,8 @@ impl RuntimeUsage {
     }
 }
 
-fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> String {
+fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> (String, String) {
+    let mut node_imports_out = String::new();
     let mut parts: Vec<String> = Vec::new();
 
     // Imports Node.js emitidos apenas quando estritamente necessários
@@ -516,7 +816,8 @@ fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> String {
             imports.push("import { readFile, writeFile, appendFile, access } from \"node:fs/promises\";");
         }
         if !imports.is_empty() {
-            parts.push(imports.join("\n"));
+            node_imports_out = imports.join("\n");
+            node_imports_out.push('\n');
         }
     }
 
@@ -572,24 +873,25 @@ fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> String {
         parts.push(RUNTIME_DOM_JS.to_string());
     }
 
-    if parts.is_empty() {
+    let helpers_out = if parts.is_empty() {
         String::new()
     } else {
         let mut out = parts.join("\n\n");
         out.push('\n');
         out
-    }
+    };
+    (node_imports_out, helpers_out)
 }
 
-fn collect_formulas<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Expr)>) {
+fn collect_formulas<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Expr, Span)>) {
     for stmt in stmts {
         collect_formula_stmt(stmt, out);
     }
 }
 
-fn collect_formula_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<(&'a str, &'a Expr)>) {
+fn collect_formula_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<(&'a str, &'a Expr, Span)>) {
     match stmt {
-        Stmt::LetFormula { expr, target, .. } => out.push((target.as_str(), expr)),
+        Stmt::LetFormula { expr, target, span } => out.push((target.as_str(), expr, *span)),
         Stmt::Pipe { steps, .. } => collect_formulas(steps, out),
         Stmt::If {
             then_body,
@@ -624,7 +926,14 @@ fn var_ref(name: &str, locals: &HashSet<String>) -> String {
     }
 }
 
-fn is_sync_call(module: &str, action: &str) -> bool {
+fn is_sync_call(module: &str, action: &str, ctx: &SemanticContext) -> bool {
+    if let Some(ext) = ctx.symbols.externs.get(module) {
+        return ext
+            .functions
+            .get(action)
+            .map(|f| !f.is_async)
+            .unwrap_or(true);
+    }
     matches!(module, "list" | "map" | "math" | "text" | "json" | "convert")
         || (module == "time" && action == "now")
         || (module == "dom" && !matches!(action, "waitEvent" | "waitClick"))
@@ -642,43 +951,43 @@ fn is_abortable_call(module: &str, action: &str) -> bool {
         || (module == "dom" && matches!(action, "waitEvent" | "waitClick"))
 }
 
-fn condition_contains_call(cond: &Condition) -> bool {
+fn condition_contains_call(cond: &Condition, ctx: &SemanticContext) -> bool {
     match cond {
-        Condition::Expr(e) => expr_contains_call(e),
-        Condition::Distributed { value, .. } => expr_contains_call(value),
+        Condition::Expr(e) => expr_contains_call(e, ctx),
+        Condition::Distributed { value, .. } => expr_contains_call(value, ctx),
     }
 }
 
-fn expr_contains_call(expr: &Expr) -> bool {
+fn expr_contains_call(expr: &Expr, ctx: &SemanticContext) -> bool {
     match &expr.kind {
         ExprKind::Call {
             module,
             action,
             args,
         } => {
-            if is_sync_call(module, action) {
+            if is_sync_call(module, action, ctx) {
                 args.iter().any(|arg| match arg {
-                    CallArg::Expr(e) => expr_contains_call(e),
-                    CallArg::Interpolated(parts) => parts.iter().any(expr_contains_call),
+                    CallArg::Expr(e) => expr_contains_call(e, ctx),
+                    CallArg::Interpolated(parts) => parts.iter().any(|p| expr_contains_call(p, ctx)),
                 })
             } else {
                 true
             }
         }
-        ExprKind::Unary { expr: inner, .. } => expr_contains_call(inner),
+        ExprKind::Unary { expr: inner, .. } => expr_contains_call(inner, ctx),
         ExprKind::Binary { left, right, .. } => {
-            expr_contains_call(left) || expr_contains_call(right)
+            expr_contains_call(left, ctx) || expr_contains_call(right, ctx)
         }
-        ExprKind::FnCall { args, .. } => args.iter().any(expr_contains_call),
-        ExprKind::ListLit(elems) => elems.iter().any(expr_contains_call),
+        ExprKind::FnCall { args, .. } => args.iter().any(|a| expr_contains_call(a, ctx)),
+        ExprKind::ListLit(elems) => elems.iter().any(|e| expr_contains_call(e, ctx)),
         ExprKind::MapLit(entries) => entries
             .iter()
-            .any(|(k, v)| expr_contains_call(k) || expr_contains_call(v)),
+            .any(|(k, v)| expr_contains_call(k, ctx) || expr_contains_call(v, ctx)),
         ExprKind::Index { target, index } => {
-            expr_contains_call(target) || expr_contains_call(index)
+            expr_contains_call(target, ctx) || expr_contains_call(index, ctx)
         }
-        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_call(e)),
-        ExprKind::FieldAccess { target, .. } => expr_contains_call(target),
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_call(e, ctx)),
+        ExprKind::FieldAccess { target, .. } => expr_contains_call(target, ctx),
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {
             false
         }
@@ -737,6 +1046,10 @@ fn emit_call_expr(
         .iter()
         .map(|a| emit_call_arg(a, locals, struct_names, ctx, in_block))
         .collect::<Vec<_>>();
+    if let Some(ext) = ctx.symbols.externs.get(module) {
+        let joined = emitted.join(", ");
+        return format!("_ext_{}.{action}({joined})", ext.alias);
+    }
     if module == "json" && action == "parse" {
         let raw_js = emitted.into_iter().next().unwrap_or_default();
         let schema_js = ctx
@@ -758,6 +1071,7 @@ fn emit_call_expr(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_stmt(
+    writer: &mut CodeWriter<'_>,
     stmt: &Stmt,
     current_block: &str,
     in_block: bool,
@@ -766,64 +1080,68 @@ fn emit_stmt(
     locals: &mut HashSet<String>,
     struct_names: &HashSet<String>,
     ctx: &SemanticContext,
-) -> String {
+) {
     let pad = "  ".repeat(indent);
     match stmt {
         Stmt::LocalVars { decls, .. } => {
-            let mut out = String::new();
             for decl in decls {
                 let default_val = default_value_js(&decl.var_type);
                 for name in &decl.names {
                     locals.insert(name.clone());
-                    out.push_str(&format!("{pad}let _local_{name} = {default_val};\n"));
+                    writer.push_str(&pad);
+                    writer.mark(decl.span);
+                    writer.push_str(&format!("let _local_{name} = {default_val};\n"));
                 }
             }
-            out
         }
-        Stmt::Attribute { target, value, .. } => {
+        Stmt::Attribute {
+            target,
+            value,
+            span,
+        } => {
             let target_ref = var_ref(target, locals);
-            let mut out = format!(
-                "{pad}{target_ref} = {};\n",
-                emit_expr(value, locals, struct_names, ctx, in_block)
-            );
-            if in_block && expr_contains_call(value) {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str(&format!("{target_ref} = {val_js};\n"));
+            if in_block && expr_contains_call(value, ctx) {
+                writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out
         }
         Stmt::AttributeIndex {
             target,
             index,
             value,
-            ..
+            span,
         } => {
             let target_ref = var_ref(target, locals);
             let idx_js = emit_expr(index, locals, struct_names, ctx, in_block);
             let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
-            let mut out = format!("{pad}_list.set({target_ref}, {idx_js}, {val_js});\n");
-            if in_block && (expr_contains_call(index) || expr_contains_call(value)) {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str(&format!("_list.set({target_ref}, {idx_js}, {val_js});\n"));
+            if in_block && (expr_contains_call(index, ctx) || expr_contains_call(value, ctx)) {
+                writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out
         }
         Stmt::AttributePath {
             target,
             steps,
             value,
-            ..
+            span,
         } => {
             let Some((last, prefix)) = steps.split_last() else {
-                return String::new();
+                return;
             };
             let mut base = var_ref(target, locals);
-            let mut has_async = expr_contains_call(value);
+            let mut has_async = expr_contains_call(value, ctx);
             for step in prefix {
                 match step {
                     AccessStep::Field(f) => {
                         base = format!("{base}.{f}");
                     }
                     AccessStep::Index(idx) => {
-                        if expr_contains_call(idx) {
+                        if expr_contains_call(idx, ctx) {
                             has_async = true;
                         }
                         let idx_js = emit_expr(idx, locals, struct_names, ctx, in_block);
@@ -832,44 +1150,49 @@ fn emit_stmt(
                 }
             }
             let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
-            let mut out = match last {
-                AccessStep::Field(f) => format!("{pad}{base}.{f} = {val_js};\n"),
+            writer.push_str(&pad);
+            writer.mark(*span);
+            match last {
+                AccessStep::Field(f) => writer.push_str(&format!("{base}.{f} = {val_js};\n")),
                 AccessStep::Index(idx) => {
-                    if expr_contains_call(idx) {
+                    if expr_contains_call(idx, ctx) {
                         has_async = true;
                     }
                     let idx_js = emit_expr(idx, locals, struct_names, ctx, in_block);
-                    format!("{pad}_list.set({base}, {idx_js}, {val_js});\n")
+                    writer.push_str(&format!("_list.set({base}, {idx_js}, {val_js});\n"));
                 }
-            };
-            if in_block && has_async {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out
+            if in_block && has_async {
+                writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            }
         }
         Stmt::LetFormula { .. } => {
             // Já emitido como getter reativo em `state`
-            String::new()
         }
-        Stmt::Load { target, args, .. } => {
+        Stmt::Load { target, args, span } => {
             let emitted_args = args
                 .iter()
                 .map(|a| emit_expr(a, locals, struct_names, ctx, in_block))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let mut out = format!("{pad}await _block_{target}({emitted_args});\n");
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str(&format!("await _block_{target}({emitted_args});\n"));
             if in_block {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+                writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out
         }
-        Stmt::Kill { target, .. } => {
+        Stmt::Kill { target, span } => {
+            writer.push_str(&pad);
+            writer.mark(*span);
             if in_block && target == current_block {
-                format!(
-                    "{pad}_active.get(\"{target}\")?.abort(); _active.delete(\"{target}\"); return;\n"
-                )
+                writer.push_str(&format!(
+                    "_active.get(\"{target}\")?.abort(); _active.delete(\"{target}\"); return;\n"
+                ));
             } else {
-                format!("{pad}_active.get(\"{target}\")?.abort(); _active.delete(\"{target}\");\n")
+                writer.push_str(&format!(
+                    "_active.get(\"{target}\")?.abort(); _active.delete(\"{target}\");\n"
+                ));
             }
         }
         Stmt::Call {
@@ -888,28 +1211,28 @@ fn emit_stmt(
                 ctx,
                 in_block,
             );
-            if is_sync_call(module, action) {
-                let mut out = format!("{pad}{call_js};\n");
+            writer.push_str(&pad);
+            writer.mark(*span);
+            if is_sync_call(module, action, ctx) {
+                writer.push_str(&format!("{call_js};\n"));
                 let has_async_arg = args.iter().any(|arg| match arg {
-                    CallArg::Expr(e) => expr_contains_call(e),
-                    CallArg::Interpolated(parts) => parts.iter().any(expr_contains_call),
+                    CallArg::Expr(e) => expr_contains_call(e, ctx),
+                    CallArg::Interpolated(parts) => parts.iter().any(|p| expr_contains_call(p, ctx)),
                 });
                 if in_block && has_async_arg {
-                    out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+                    writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
                 }
-                out
             } else {
-                let mut out = format!("{pad}await {call_js};\n");
+                writer.push_str(&format!("await {call_js};\n"));
                 if in_block {
-                    out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+                    writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
                 }
-                out
             }
         }
         Stmt::Pipe { steps, .. } => {
-            let mut out = String::new();
             for step in steps {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    writer,
                     step,
                     current_block,
                     in_block,
@@ -918,28 +1241,30 @@ fn emit_stmt(
                     locals,
                     struct_names,
                     ctx,
-                ));
+                );
             }
-            out
         }
         Stmt::If {
             condition,
             then_body,
             else_body,
-            ..
+            span,
         } => {
             let cond_js = emit_condition(condition, locals, struct_names, ctx, in_block);
-            let mut out = if in_block && condition_contains_call(condition) {
+            writer.push_str(&pad);
+            writer.mark(*span);
+            if in_block && condition_contains_call(condition, ctx) {
                 let id = *loop_counter;
                 *loop_counter += 1;
-                format!(
-                    "{pad}const _cond_{id} = {cond_js};\n{pad}if (_ctrl.signal.aborted) return;\n{pad}if (_cond_{id}) {{\n"
-                )
+                writer.push_str(&format!(
+                    "const _cond_{id} = {cond_js};\n{pad}if (_ctrl.signal.aborted) return;\n{pad}if (_cond_{id}) {{\n"
+                ));
             } else {
-                format!("{pad}if ({cond_js}) {{\n")
-            };
+                writer.push_str(&format!("if ({cond_js}) {{\n"));
+            }
             for s in then_body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    writer,
                     s,
                     current_block,
                     in_block,
@@ -948,12 +1273,13 @@ fn emit_stmt(
                     locals,
                     struct_names,
                     ctx,
-                ));
+                );
             }
             if let Some(else_stmts) = else_body {
-                out.push_str(&format!("{pad}}} else {{\n"));
+                writer.push_str(&format!("{pad}}} else {{\n"));
                 for s in else_stmts {
-                    out.push_str(&emit_stmt(
+                    emit_stmt(
+                        writer,
                         s,
                         current_block,
                         in_block,
@@ -962,25 +1288,27 @@ fn emit_stmt(
                         locals,
                         struct_names,
                         ctx,
-                    ));
+                    );
                 }
             }
-            out.push_str(&format!("{pad}}}\n"));
-            out
+            writer.push_str(&format!("{pad}}}\n"));
         }
         Stmt::While {
-            condition, body, ..
+            condition,
+            body,
+            span,
         } => {
-            let mut out = format!(
-                "{pad}while ({}) {{\n",
-                emit_condition(condition, locals, struct_names, ctx, in_block)
-            );
+            let cond_js = emit_condition(condition, locals, struct_names, ctx, in_block);
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str(&format!("while ({cond_js}) {{\n"));
             if in_block {
                 let inner_pad = "  ".repeat(indent + 1);
-                out.push_str(&format!("{inner_pad}if (_ctrl.signal.aborted) return;\n"));
+                writer.push_str(&format!("{inner_pad}if (_ctrl.signal.aborted) return;\n"));
             }
             for s in body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    writer,
                     s,
                     current_block,
                     in_block,
@@ -989,19 +1317,18 @@ fn emit_stmt(
                     locals,
                     struct_names,
                     ctx,
-                ));
+                );
             }
-            out.push_str(&format!("{pad}}}\n"));
-            if in_block && condition_contains_call(condition) {
-                out.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
+            writer.push_str(&format!("{pad}}}\n"));
+            if in_block && condition_contains_call(condition, ctx) {
+                writer.push_str(&format!("{pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out
         }
         Stmt::For {
             var,
             source,
             body,
-            ..
+            span,
         } => match source {
             ForSource::Range { start, end } => {
                 let start_js = emit_expr(start, locals, struct_names, ctx, in_block);
@@ -1010,17 +1337,20 @@ fn emit_stmt(
                 *loop_counter += 1;
                 let inner_pad = "  ".repeat(indent + 1);
                 let body_pad = "  ".repeat(indent + 2);
-                let mut out = format!("{pad}{{\n");
-                out.push_str(&format!("{inner_pad}const _end_{id} = {end_js};\n"));
-                out.push_str(&format!(
+                writer.push_str(&pad);
+                writer.mark(*span);
+                writer.push_str("{\n");
+                writer.push_str(&format!("{inner_pad}const _end_{id} = {end_js};\n"));
+                writer.push_str(&format!(
                     "{inner_pad}for (let _local_{var} = {start_js}; _local_{var} < _end_{id}; _local_{var}++) {{\n"
                 ));
                 if in_block {
-                    out.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
+                    writer.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
                 }
                 let inserted = locals.insert(var.clone());
                 for s in body {
-                    out.push_str(&emit_stmt(
+                    emit_stmt(
+                        writer,
                         s,
                         current_block,
                         in_block,
@@ -1029,25 +1359,27 @@ fn emit_stmt(
                         locals,
                         struct_names,
                         ctx,
-                    ));
+                    );
                 }
                 if inserted {
                     locals.remove(var);
                 }
-                out.push_str(&format!("{inner_pad}}}\n"));
-                out.push_str(&format!("{pad}}}\n"));
-                out
+                writer.push_str(&format!("{inner_pad}}}\n"));
+                writer.push_str(&format!("{pad}}}\n"));
             }
             ForSource::Iterable(expr) => {
                 let expr_js = emit_expr(expr, locals, struct_names, ctx, in_block);
                 let body_pad = "  ".repeat(indent + 1);
-                let mut out = format!("{pad}for (const _local_{var} of {expr_js}) {{\n");
+                writer.push_str(&pad);
+                writer.mark(*span);
+                writer.push_str(&format!("for (const _local_{var} of {expr_js}) {{\n"));
                 if in_block {
-                    out.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
+                    writer.push_str(&format!("{body_pad}if (_ctrl.signal.aborted) return;\n"));
                 }
                 let inserted = locals.insert(var.clone());
                 for s in body {
-                    out.push_str(&emit_stmt(
+                    emit_stmt(
+                        writer,
                         s,
                         current_block,
                         in_block,
@@ -1056,47 +1388,59 @@ fn emit_stmt(
                         locals,
                         struct_names,
                         ctx,
-                    ));
+                    );
                 }
                 if inserted {
                     locals.remove(var);
                 }
-                out.push_str(&format!("{pad}}}\n"));
-                out
+                writer.push_str(&format!("{pad}}}\n"));
             }
         },
-        Stmt::Break { .. } => format!("{pad}break;\n"),
-        Stmt::Continue { .. } => format!("{pad}continue;\n"),
-        Stmt::Return { value, .. } => {
-            format!(
-                "{pad}return {};\n",
-                emit_expr(value, locals, struct_names, ctx, in_block)
-            )
+        Stmt::Break { span } => {
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str("break;\n");
         }
-        Stmt::Throw { value, .. } => {
+        Stmt::Continue { span } => {
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str("continue;\n");
+        }
+        Stmt::Return { value, span } => {
             let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
-            if in_block && expr_contains_call(value) {
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str(&format!("return {val_js};\n"));
+        }
+        Stmt::Throw { value, span } => {
+            let val_js = emit_expr(value, locals, struct_names, ctx, in_block);
+            writer.push_str(&pad);
+            writer.mark(*span);
+            if in_block && expr_contains_call(value, ctx) {
                 let id = *loop_counter;
                 *loop_counter += 1;
-                format!(
-                    "{pad}const _throw_{id} = {val_js};\n{pad}if (_ctrl.signal.aborted) return;\n{pad}throw new Error(_throw_{id});\n"
-                )
+                writer.push_str(&format!(
+                    "const _throw_{id} = {val_js};\n{pad}if (_ctrl.signal.aborted) return;\n{pad}throw new Error(_throw_{id});\n"
+                ));
             } else {
-                format!("{pad}throw new Error({val_js});\n")
+                writer.push_str(&format!("throw new Error({val_js});\n"));
             }
         }
         Stmt::TryCatch {
             try_body,
             err_var,
             catch_body,
-            ..
+            span,
         } => {
             let id = *loop_counter;
             *loop_counter += 1;
             let inner_pad = "  ".repeat(indent + 1);
-            let mut out = format!("{pad}try {{\n");
+            writer.push_str(&pad);
+            writer.mark(*span);
+            writer.push_str("try {\n");
             for s in try_body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    writer,
                     s,
                     current_block,
                     in_block,
@@ -1105,18 +1449,19 @@ fn emit_stmt(
                     locals,
                     struct_names,
                     ctx,
-                ));
+                );
             }
-            out.push_str(&format!("{pad}}} catch (_raw_err_{id}) {{\n"));
+            writer.push_str(&format!("{pad}}} catch (_raw_err_{id}) {{\n"));
             if in_block {
-                out.push_str(&format!("{inner_pad}if (_ctrl.signal.aborted) return;\n"));
+                writer.push_str(&format!("{inner_pad}if (_ctrl.signal.aborted) return;\n"));
             }
-            out.push_str(&format!(
+            writer.push_str(&format!(
                 "{inner_pad}const _local_{err_var} = (_raw_err_{id} instanceof Error ? _raw_err_{id}.message : String(_raw_err_{id}));\n"
             ));
             let inserted = locals.insert(err_var.clone());
             for s in catch_body {
-                out.push_str(&emit_stmt(
+                emit_stmt(
+                    writer,
                     s,
                     current_block,
                     in_block,
@@ -1125,13 +1470,12 @@ fn emit_stmt(
                     locals,
                     struct_names,
                     ctx,
-                ));
+                );
             }
             if inserted {
                 locals.remove(err_var);
             }
-            out.push_str(&format!("{pad}}}\n"));
-            out
+            writer.push_str(&format!("{pad}}}\n"));
         }
     }
 }
@@ -1245,7 +1589,7 @@ fn emit_expr(
                 ctx,
                 in_block,
             );
-            if is_sync_call(module, action) {
+            if is_sync_call(module, action, ctx) {
                 call_js
             } else {
                 format!("(await {call_js})")
@@ -1897,3 +2241,167 @@ const _dom = {
     });
   },
 };"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+    use crate::loader::SourceMap;
+    use crate::parser::parser::Parser;
+    use crate::semantic;
+
+    fn compile_src(src: &str) -> (Program, SemanticContext, SourceMap) {
+        let mut sm = SourceMap::new();
+        let base = sm.add_file("/proj/main.txr".to_string(), src.to_string());
+        let tokens = Lexer::new_with_offset(src, base).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let ctx = semantic::analyze_for_target(&program, crate::Target::Node).unwrap();
+        (program, ctx, sm)
+    }
+
+    #[test]
+    fn generates_without_sourcemap_comment_by_default() {
+        let src = "main(\n  console:printLine('hi')\n)\nload:main()\n";
+        let (program, ctx, _) = compile_src(src);
+        let js = generate(&program, &ctx);
+        assert!(!js.contains("sourceMappingURL"));
+        let js_web = generate_for_target(&program, &ctx, crate::Target::Web);
+        assert!(!js_web.contains("sourceMappingURL"));
+    }
+
+    #[test]
+    fn generates_sourcemap_v3_with_comment_and_mappings() {
+        let src = "fn add(num: a, num: b) -> num (\n  return a + b\n)\nmain(\n  console:printLine('sum=' (add(2, 3)))\n)\nload:main()\n";
+        let (program, ctx, sm) = compile_src(src);
+        let opts = CodegenOptions {
+            source_map: true,
+            generated_file: Some("app.mjs".to_string()),
+            output_dir: Some(PathBuf::from("/proj/dist")),
+            loader_source_map: Some(&sm),
+        };
+        let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
+        assert!(generated.code.ends_with("\n//# sourceMappingURL=app.mjs.map\n"));
+        let map = generated.source_map.expect("source map JSON expected");
+        assert!(map.contains("\"version\":3"));
+        assert!(map.contains("\"file\":\"app.mjs\""));
+        assert!(map.contains("\"sources\":[\"../main.txr\"]"));
+        assert!(map.contains("\"sourcesContent\":[\"fn add"));
+        assert!(!map.contains("\"mappings\":\"\""));
+    }
+
+    #[test]
+    fn emits_extern_imports_after_node_imports_and_rewrites_relative_paths() {
+        let src = r#"extern './helper.mjs' as helper (
+  fn clamp(num: val, num: lo, num: hi) -> num
+  async fn fetchLabel(text: id) -> text
+  async fn notify(text: msg)
+)
+extern 'node:crypto' as crypto (
+  fn randomUUID() -> text
+)
+extern 'dayjs' as dayjs (
+  fn format(text: s) -> text
+)
+main(
+  vars(
+    num: n
+    text: label, id, formatted
+  )
+  attribute:n = helper:clamp(150, 0, 100)
+  attribute:label = helper:fetchLabel('abc')
+  attribute:id = crypto:randomUUID()
+  attribute:formatted = dayjs:format('2026-01-01')
+  helper:notify(label)
+  if helper:fetchLabel('x') == 'ok' then
+    console:printLine('ok')
+  end
+  console:printLine(file:exists('/tmp/a'))
+)
+load:main()
+"#;
+        let (program, ctx, sm) = compile_src(src);
+        let opts = CodegenOptions {
+            source_map: false,
+            generated_file: Some("app.mjs".to_string()),
+            output_dir: Some(PathBuf::from("/proj/dist")),
+            loader_source_map: Some(&sm),
+        };
+        let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
+        let code = &generated.code;
+
+        let node_fs_pos = code.find("from \"node:fs/promises\";").unwrap();
+        let helper_pos = code
+            .find("import * as _ext_helper from '../helper.mjs';")
+            .unwrap();
+        let crypto_pos = code
+            .find("import * as _ext_crypto from 'node:crypto';")
+            .unwrap();
+        let dayjs_pos = code
+            .find("import * as _ext_dayjs from 'dayjs';")
+            .unwrap();
+        assert!(node_fs_pos < helper_pos);
+        assert!(helper_pos < crypto_pos);
+        assert!(crypto_pos < dayjs_pos);
+
+        // Sync extern call has no await and no immediate abort check
+        assert!(code.contains("_local_n = _ext_helper.clamp(150, 0, 100);\n    _local_label = (await _ext_helper.fetchLabel(\"abc\"));\n    if (_ctrl.signal.aborted) return;"));
+        // Async void extern statement awaits and checks abort
+        assert!(code.contains("await _ext_helper.notify(_local_label);\n    if (_ctrl.signal.aborted) return;"));
+        // Async extern in `if` condition extracts `_cond_` and checks abort
+        assert!(code.contains("const _cond_"));
+        assert!(code.contains("(await _ext_helper.fetchLabel(\"x\")) === \"ok\""));
+        // Sync extern calls emit `_ext_<alias>.<action>`
+        assert!(code.contains("_ext_crypto.randomUUID()"));
+        assert!(code.contains("_ext_dayjs.format(\"2026-01-01\")"));
+    }
+
+    #[test]
+    fn emits_literal_relative_extern_when_output_dir_absent() {
+        let src = r#"extern './helper.mjs' as helper (
+  fn add(num: a, num: b) -> num
+)
+main(
+  vars(num: r)
+  attribute:r = helper:add(1, 2)
+)
+load:main()
+"#;
+        let (program, ctx, _) = compile_src(src);
+        let js = generate(&program, &ctx);
+        assert!(js.contains("import * as _ext_helper from './helper.mjs';"));
+    }
+
+    #[test]
+    fn rewrites_relative_extern_from_imported_subdir_file() {
+        let mut sm = SourceMap::new();
+        let lib_src = "extern './utils.mjs' as utils (\n  fn twice(num: x) -> num\n)\n";
+        let main_src = "main(\n  vars(num: x)\n  attribute:x = utils:twice(3)\n)\nload:main()\n";
+        let base_lib = sm.add_file("/proj/src/lib/lib.txr".to_string(), lib_src.to_string());
+        let base_main = sm.add_file("/proj/src/main.txr".to_string(), main_src.to_string());
+        let mut items = Parser::new(Lexer::new_with_offset(lib_src, base_lib).tokenize().unwrap())
+            .parse_program()
+            .unwrap()
+            .items;
+        items.extend(
+            Parser::new(Lexer::new_with_offset(main_src, base_main).tokenize().unwrap())
+                .parse_program()
+                .unwrap()
+                .items,
+        );
+        let program = Program { items };
+        let ctx = semantic::analyze_for_target(&program, crate::Target::Node).unwrap();
+        let opts = CodegenOptions {
+            source_map: true,
+            generated_file: Some("main.mjs".to_string()),
+            output_dir: Some(PathBuf::from("/proj/dist")),
+            loader_source_map: Some(&sm),
+        };
+        let generated = generate_with_options(&program, &ctx, crate::Target::Node, &opts);
+        assert!(generated
+            .code
+            .contains("import * as _ext_utils from '../src/lib/utils.mjs';"));
+        let map = generated.source_map.unwrap();
+        assert!(map.contains("\"../src/lib/lib.txr\""));
+        assert!(map.contains("\"../src/main.txr\""));
+    }
+}

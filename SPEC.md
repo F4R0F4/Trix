@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.6.0`)
+# Trix Language Specification (`v1.7.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -155,6 +155,34 @@ main(
 
 load:main()
 ```
+
+### 1.4 Interop JS/npm Tipada (`extern`) (`v1.7.0`)
+
+Permite importar módulos ES JavaScript locais, APIs nativas do Node.js (`node:crypto`) ou pacotes npm com assinatura tipada e sintaxe `alias:acao(...)`, sem `{}` nem `;`:
+
+```trix
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+)
+
+main(
+  attribute:n = helper:clamp(150, 0, 100)
+  attribute:label = helper:fetchLabel('abc')
+  console:printLine(label ': ' n)
+)
+```
+
+- **Declaração (apenas nível superior):** `extern '<specifier>' as <alias> ( ... )`, proibida dentro de blocos, `fn`, `if` ou loops.
+- **Especificadores aceitos:** caminhos relativos (`./helper.mjs`, `../lib.mjs`, reescritos em relação ao diretório do `.mjs` de saída quando compilado) e pacotes bare/Node (`dayjs`, `node:crypto`, emitidos literalmente).
+- **Assinaturas:**
+  - `fn nome(tipo: p1, ...) -> retorno` (síncrona) ou `async fn nome(tipo: p1, ...) -> retorno` (assíncrona).
+  - O `-> retorno` é opcional; quando omitido, a função é `void` (permitida apenas como instrução).
+- **Escopo e colisões:** blocos `extern` são compartilhados entre arquivos `.txr` via `import`. O `<alias>` não pode colidir com módulos da stdlib (`console`, `list`, `map`, `math`, `text`, `json`, `convert`, `file`, `time`, `http`, `dom`) nem com outro `extern` (`E030`). Funções duplicadas no mesmo bloco `extern` também geram `E030`.
+- **Tipagem e pureza:**
+  - Chamadas `alias:nome(...)` passam por checagem estática completa de aridade, tipos de parâmetros e tipo de retorno, e rejeitam `CallArg::Interpolated`.
+  - Chamadas `extern` são tratadas como **impuras** (proibidas em `fn` pura e fórmulas `let` → **`E034`**).
+- **Codegen JS:** emite `import * as _ext_<alias> from '<specifier>';` no topo do `.mjs`. Funções `async fn` emitem `await _ext_<alias>.<nome>(...)` e, em blocos, checagem cooperativa `if (_ctrl.signal.aborted) return;`.
 
 ## 2. Tipos e Verificação Estática (vars)
 
@@ -753,6 +781,15 @@ modalConfirmacao(text: msg)(
 )
 ```
 
+### 6.4 Source Maps v3 (`.mjs.map`) (`v1.7.0`)
+
+Para depuração fiel apontando erros e stack traces de volta ao código `.txr` original:
+
+- **Codificador Base64 VLQ em Rust puro** (`src/codegen/sourcemap.rs`, zero crates externas).
+- **Formato Source Map v3:** gera `<stem>.mjs.map` contendo `version: 3`, `file`, `sources`, `sourcesContent`, `names` e `mappings`, e adiciona `//# sourceMappingURL=<stem>.mjs.map` ao final do `.mjs`.
+- **Cobertura:** mapeia declarações, blocos, funções `fn` e statements de volta para a linha/coluna do arquivo `.txr` original (incluindo arquivos trazidos via `import`, via `SourceMap::locate_span`).
+- **Integração na CLI:** habilitado por padrão em `trix build`, `trix dev` e `trix run` (repassando `--enable-source-maps` ao Node.js). Pode ser desativado com a flag `--no-sourcemap`.
+
 ## 7. Exemplo Completo (calc.txr)
 
 ```trix
@@ -784,20 +821,20 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.6.0`)
+## 8. Convenções para o Compilador (`v1.7.0`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.6.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
-- **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.7.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
+- **Palavras reservadas (34):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `extern`, `async`, `load`, `kill`, `true`, `false`. (`as` é contextual dentro de `extern`; `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
-- **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
-- **Fora de escopo na v1.5.0 (planejado para `v1.6+`):** interop direta com pacotes npm externos e empacotamento/instaladores nativos por SO (`.AppImage`/`.msi`/`.dmg`).
+- **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web) + Source Map v3`.
+- **Fora de escopo na v1.7.0 (planejado para `v1.8+`):** empacotamento/instaladores nativos por SO (`.AppImage`/`.msi`/`.dmg`).
 
-## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop e Diagnósticos (`v1.5.0`)
+## 9. CLI Oficial, Formatador, Dev Server, LSP, Desktop e Diagnósticos (`v1.7.0`)
 
 ### 9.1 Comandos da CLI
-- `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`).
-- `trix run <arquivo.txr> [saida.mjs]`: compila e executa o bundle no Node.js (fallback para Bun), propagando `stdio` e exit code.
-- `trix dev <arquivo.txr> [--port 3000]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto, monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
+- `trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]` (e alias retrocompatível `trix <arquivo.txr> [saida.mjs] [--target=...] [--no-sourcemap]`): compila o arquivo e todos os seus `import` em um único bundle `.mjs` com tree-shaking do runtime (padrão `--target=node`) e gera `<stem>.mjs.map` (salvo com `--no-sourcemap`).
+- `trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]`: compila e executa o bundle no Node.js com `--enable-source-maps` (fallback para Bun), propagando `stdio` e exit code.
+- `trix dev <arquivo.txr> [--port 3000] [--no-sourcemap]`: servidor de desenvolvimento em Rust puro (`std::net::TcpListener` + watcher por polling de mtime, zero crates externas). Compila com `--target=web`, serve os arquivos estáticos da pasta do projeto (incluindo `.mjs.map`), monitora `.txr` (incluindo importados) + HTML/CSS, injeta script SSE (`/__trix_events`) para live reload automático e exibe erros `[E0xx]` no terminal sem derrubar o servidor.
 - `trix lsp`: delega execução com `stdio` herdado para o binário `trix-lsp` (Language Server Protocol).
 - `trix desktop <arquivo.txr> [--title "..."] [--width 1024] [--height 720]`: delega execução para o binário `trix-desktop` (casca desktop nativa com WebView sem servidor TCP).
 - `trix check [--json] [--target=node|--target=web] <arquivo.txr>`: executa `loader` + `semantic` sem emitir `.mjs`, retornando `exit 0` ou diagnósticos multi-arquivo (`[E0xx] arquivo:linha:coluna` + `^~~~` + `hint:`), ou JSON determinístico em `stdout`:
@@ -852,9 +889,9 @@ Implementado na crate isolada `crates/trix-lsp` (dependendo da lib local `trix`,
 - **Posições UTF-8 ↔ UTF-16:** conversão rigorosa de offsets em bytes UTF-8 para `(line, character)` em unidades UTF-16 (e vice-versa), garantindo precisão em comentários e strings com acentos.
 - **Recursos LSP suportados (JSON-RPC sobre `stdio`):**
   - `textDocument/publishDiagnostics`: disparado em `didOpen`, `didChange` e `didSave` usando o buffer em memória, exibindo código `E0xx` + `hint:` e publicando diagnósticos por arquivo (incluindo módulos importados).
-  - `textDocument/hover`: exibe tipos de variáveis (`vars` globais/locais, parâmetros, `for`/`catch`), campos de `struct`, assinaturas de `fn` e blocos.
-  - `textDocument/definition`: navega até declarações de `struct`, `fn`, blocos e `vars`, inclusive entre múltiplos arquivos importados.
-  - `textDocument/completion`: autocomplete contextual para os 11 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`, `dom:`), campos de `struct` após `.` e símbolos no escopo.
+  - `textDocument/hover`: exibe tipos de variáveis (`vars` globais/locais, parâmetros, `for`/`catch`), campos de `struct`, assinaturas de `fn`, blocos e declarações `extern`.
+  - `textDocument/definition`: navega até declarações de `struct`, `fn`, blocos, `vars` e funções `extern`, inclusive entre múltiplos arquivos importados.
+  - `textDocument/completion`: autocomplete contextual para os 11 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`, `dom:`), funções de módulos `extern` após `<alias>:`, campos de `struct` após `.` e símbolos no escopo.
   - `textDocument/formatting`: delega diretamente para `trix::formatter::format_source`.
 
 ### 9.5 Casca Desktop Nativa (`trix-desktop`) (`v1.5.0`)

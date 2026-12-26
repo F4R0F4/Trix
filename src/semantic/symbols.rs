@@ -46,6 +46,27 @@ pub struct StructInfo {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnInfo {
+    pub is_async: bool,
+    pub params: Vec<(String, VarType)>,
+    pub return_type: Option<VarType>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternModuleInfo {
+    pub specifier: String,
+    pub alias: String,
+    pub functions: HashMap<String, ExternFnInfo>,
+    pub order: Vec<String>,
+    pub span: Span,
+}
+
+pub const STDLIB_MODULES: &[&str] = &[
+    "console", "list", "map", "math", "text", "json", "convert", "file", "time", "http", "dom",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VisitState {
     Unvisited,
@@ -61,6 +82,7 @@ pub struct SymbolTable {
     pub functions: HashMap<String, FnSig>,
     pub fn_spans: HashMap<String, Span>,
     pub structs: HashMap<String, StructInfo>,
+    pub externs: HashMap<String, ExternModuleInfo>,
 }
 
 impl SymbolTable {
@@ -257,6 +279,83 @@ impl SymbolTable {
                         table.fn_spans.insert(f.name.clone(), f.span);
                     }
                 }
+                TopLevelItem::ExternBlock(ext) => {
+                    if STDLIB_MODULES.contains(&ext.alias.as_str()) {
+                        errors.push(
+                            SemanticError::new(
+                                "E030",
+                                ext.span,
+                                format!(
+                                    "Alias de 'extern' '{}' colide com módulo nativo da stdlib",
+                                    ext.alias
+                                ),
+                            )
+                            .with_hint(
+                                "Escolha outro alias após 'as' que não seja um módulo da stdlib (console, list, map, math, text, json, convert, file, time, http, dom).",
+                            ),
+                        );
+                    } else if table.externs.contains_key(&ext.alias) {
+                        errors.push(SemanticError::new(
+                            "E030",
+                            ext.span,
+                            format!("Módulo extern '{}' já declarado", ext.alias),
+                        ));
+                    } else {
+                        let mut functions = HashMap::new();
+                        let mut order = Vec::new();
+                        for f in &ext.items {
+                            if functions.contains_key(&f.name) {
+                                errors.push(SemanticError::new(
+                                    "E030",
+                                    f.span,
+                                    format!(
+                                        "Função '{}' duplicada no bloco extern '{}'",
+                                        f.name, ext.alias
+                                    ),
+                                ));
+                            } else {
+                                let mut seen_params = std::collections::HashSet::new();
+                                for p in &f.params {
+                                    if !seen_params.insert(p.name.as_str()) {
+                                        errors.push(SemanticError::new(
+                                            "E030",
+                                            p.span,
+                                            format!(
+                                                "Parâmetro '{}' duplicado na função extern '{}:{}'",
+                                                p.name, ext.alias, f.name
+                                            ),
+                                        ));
+                                    }
+                                }
+                                let params = f
+                                    .params
+                                    .iter()
+                                    .map(|p| (p.name.clone(), p.var_type.clone()))
+                                    .collect();
+                                functions.insert(
+                                    f.name.clone(),
+                                    ExternFnInfo {
+                                        is_async: f.is_async,
+                                        params,
+                                        return_type: f.return_type.clone(),
+                                        span: f.span,
+                                    },
+                                );
+                                order.push(f.name.clone());
+                            }
+                        }
+                        table.externs.insert(
+                            ext.alias.clone(),
+                            ExternModuleInfo {
+                                specifier: ext.specifier.clone(),
+                                alias: ext.alias.clone(),
+                                functions,
+                                order,
+                                span: ext.span,
+                            },
+                        );
+                    }
+                }
                 TopLevelItem::Stmt(_) | TopLevelItem::Import { .. } => {}
             }
         }
@@ -284,6 +383,16 @@ impl SymbolTable {
                         validate_type_exists(&p.var_type, p.span, &table.structs, &mut errors);
                     }
                     validate_type_exists(&f.return_type, f.span, &table.structs, &mut errors);
+                }
+                TopLevelItem::ExternBlock(ext) => {
+                    for f in &ext.items {
+                        for p in &f.params {
+                            validate_type_exists(&p.var_type, p.span, &table.structs, &mut errors);
+                        }
+                        if let Some(ret) = &f.return_type {
+                            validate_type_exists(ret, f.span, &table.structs, &mut errors);
+                        }
+                    }
                 }
                 TopLevelItem::Stmt(_) | TopLevelItem::Import { .. } => {}
             }

@@ -8,11 +8,29 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TopLevelItem {
     Import { path: String, span: Span },
+    ExternBlock(ExternDef),
     VarsBlock(Vec<VarDecl>),
     StructDef(StructDef),
     Block(BlockDef),
     FnDef(FnDef),
     Stmt(Stmt),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternDef {
+    pub specifier: String,
+    pub alias: String,
+    pub items: Vec<ExternFnDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnDef {
+    pub is_async: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<VarType>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

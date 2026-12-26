@@ -35,6 +35,8 @@ pub enum TokenKind {
     Fn,
     Return,
     Import,
+    Extern,
+    Async,
     Load,
     Kill,
     True,
@@ -324,6 +326,8 @@ impl<'a> Lexer<'a> {
                         "fn" => TokenKind::Fn,
                         "return" => TokenKind::Return,
                         "import" => TokenKind::Import,
+                        "extern" => TokenKind::Extern,
+                        "async" => TokenKind::Async,
                         "load" => TokenKind::Load,
                         "kill" => TokenKind::Kill,
                         "true" => TokenKind::True,
@@ -875,6 +879,32 @@ mod tests {
                 TokenKind::Ident("err".into()),
                 TokenKind::RParen,
                 TokenKind::LParen,
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn extern_and_async_tokens_with_contextual_as() {
+        assert_eq!(
+            kinds("extern './helper.mjs' as helper ( async fn fetchLabel(text: id) -> text )"),
+            vec![
+                TokenKind::Extern,
+                TokenKind::StringLit("./helper.mjs".into()),
+                TokenKind::Ident("as".into()),
+                TokenKind::Ident("helper".into()),
+                TokenKind::LParen,
+                TokenKind::Async,
+                TokenKind::Fn,
+                TokenKind::Ident("fetchLabel".into()),
+                TokenKind::LParen,
+                TokenKind::Text,
+                TokenKind::Colon,
+                TokenKind::Ident("id".into()),
+                TokenKind::RParen,
+                TokenKind::Arrow,
+                TokenKind::Text,
                 TokenKind::RParen,
                 TokenKind::Eof,
             ]

@@ -90,10 +90,17 @@ fn merge_txr_paths(entry_watch: &Path, discovered: Vec<PathBuf>) -> Vec<PathBuf>
     out.into_keys().collect()
 }
 
+fn sourcemap_output_path(output_path: &Path) -> PathBuf {
+    let mut os = output_path.as_os_str().to_os_string();
+    os.push(".map");
+    PathBuf::from(os)
+}
+
 fn compile_web_detailed(
     entry_path: &str,
     project_root: &Path,
     output_path: &Path,
+    enable_sourcemap: bool,
 ) -> Result<Vec<PathBuf>, (String, Option<Vec<PathBuf>>)> {
     let (program, source_map) =
         loader::load_program(entry_path).map_err(|e| (e.message, None))?;
@@ -120,7 +127,16 @@ fn compile_web_detailed(
         (formatted.join("\n"), Some(watched_files.clone()))
     })?;
 
-    let js = codegen::javascript::generate_for_target(&program, &ctx, Target::Web);
+    let options = codegen::javascript::CodegenOptions {
+        source_map: enable_sourcemap,
+        generated_file: output_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string),
+        output_dir: output_path.parent().map(Path::to_path_buf),
+        loader_source_map: Some(&source_map),
+    };
+    let generated = codegen::javascript::generate_with_options(&program, &ctx, Target::Web, &options);
 
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -131,12 +147,22 @@ fn compile_web_detailed(
         })?;
     }
 
-    fs::write(output_path, js).map_err(|e| {
+    fs::write(output_path, generated.code).map_err(|e| {
         (
             format!("Erro ao escrever '{}': {e}", output_path.display()),
             Some(watched_files.clone()),
         )
     })?;
+
+    if let Some(map_json) = generated.source_map {
+        let map_path = sourcemap_output_path(output_path);
+        fs::write(&map_path, map_json).map_err(|e| {
+            (
+                format!("Erro ao escrever '{}': {e}", map_path.display()),
+                Some(watched_files.clone()),
+            )
+        })?;
+    }
 
     Ok(watched_files)
 }
@@ -144,7 +170,7 @@ fn compile_web_detailed(
 #[allow(dead_code)]
 fn compile_web(entry_path: &str, output_path: &Path) -> Result<Vec<PathBuf>, String> {
     let project_root = resolve_project_root(entry_path);
-    compile_web_detailed(entry_path, &project_root, output_path).map_err(|(msg, _)| msg)
+    compile_web_detailed(entry_path, &project_root, output_path, true).map_err(|(msg, _)| msg)
 }
 
 fn spawn_watcher(
@@ -154,6 +180,7 @@ fn spawn_watcher(
     entry_watch: PathBuf,
     initial_txr: Vec<PathBuf>,
     reload_version: Arc<AtomicU64>,
+    enable_sourcemap: bool,
 ) {
     thread::spawn(move || {
         let mut txr_paths = merge_txr_paths(&entry_watch, initial_txr);
@@ -170,7 +197,12 @@ fn spawn_watcher(
             let static_changed = current_static_snap != static_snap;
 
             if txr_changed {
-                match compile_web_detailed(&entry_path, &project_root, &output_path) {
+                match compile_web_detailed(
+                    &entry_path,
+                    &project_root,
+                    &output_path,
+                    enable_sourcemap,
+                ) {
                     Ok(discovered) => {
                         txr_paths = merge_txr_paths(&entry_watch, discovered);
                         txr_snap = snapshot_paths(&txr_paths);
@@ -287,7 +319,7 @@ fn content_type_for(path: &Path) -> &'static str {
         Some("html") => "text/html; charset=utf-8",
         Some("mjs") | Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
+        Some("json") | Some("map") => "application/json; charset=utf-8",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("svg") => "image/svg+xml",
@@ -467,22 +499,32 @@ fn handle_connection(
 }
 
 pub fn run_dev_server(entry_path: &str, port: u16) -> Result<(), String> {
+    run_dev_server_with_options(entry_path, port, false)
+}
+
+pub fn run_dev_server_with_options(
+    entry_path: &str,
+    port: u16,
+    no_sourcemap: bool,
+) -> Result<(), String> {
+    let enable_sourcemap = !no_sourcemap;
     let project_root = resolve_project_root(entry_path);
     let output_path = resolve_output_path(entry_path, &project_root);
     let entry_watch = resolve_watch_path(&project_root, entry_path);
 
-    let initial_txr = match compile_web_detailed(entry_path, &project_root, &output_path) {
-        Ok(files) => {
-            println!("[trix dev] Compilado: {}", output_path.display());
-            let _ = io::stdout().flush();
-            files
-        }
-        Err((err, maybe_files)) => {
-            eprintln!("{err}");
-            let _ = io::stderr().flush();
-            maybe_files.unwrap_or_default()
-        }
-    };
+    let initial_txr =
+        match compile_web_detailed(entry_path, &project_root, &output_path, enable_sourcemap) {
+            Ok(files) => {
+                println!("[trix dev] Compilado: {}", output_path.display());
+                let _ = io::stdout().flush();
+                files
+            }
+            Err((err, maybe_files)) => {
+                eprintln!("{err}");
+                let _ = io::stderr().flush();
+                maybe_files.unwrap_or_default()
+            }
+        };
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("Erro ao iniciar servidor em 127.0.0.1:{port}: {e}"))?;
@@ -495,6 +537,7 @@ pub fn run_dev_server(entry_path: &str, port: u16) -> Result<(), String> {
         entry_watch,
         initial_txr,
         Arc::clone(&reload_version),
+        enable_sourcemap,
     );
 
     println!("Trix dev server rodando em http://127.0.0.1:{port}");
@@ -571,6 +614,10 @@ mod tests {
         assert_eq!(
             content_type_for(Path::new("app.mjs")),
             "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("app.mjs.map")),
+            "application/json; charset=utf-8"
         );
         assert_eq!(
             content_type_for(Path::new("style.css")),

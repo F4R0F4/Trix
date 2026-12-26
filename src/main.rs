@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use trix::{codegen, dev_server, diagnostics, formatter, loader, semantic, Target};
 
@@ -10,12 +10,14 @@ fn print_help() {
 trix {} - Compilador e ferramentas da linguagem Trix
 
 Uso:
-  trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]
+  trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]
                                          Compila o arquivo (e imports) em um bundle .mjs
-  trix <arquivo.txr> [saida.mjs] [--target=node|--target=web]
+  trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]
                                          Alias retrocompatível para 'trix build'
-  trix run <arquivo.txr> [saida.mjs]     Compila e executa o bundle com Node.js (fallback: Bun)
-  trix dev <arquivo.txr> [--port <n>]    Inicia servidor dev com target=web e live reload (padrão: 3000)
+  trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]
+                                         Compila e executa o bundle com Node.js (fallback: Bun)
+  trix dev <arquivo.txr> [--port <n>] [--no-sourcemap]
+                                         Inicia servidor dev com target=web e live reload (padrão: 3000)
   trix lsp                               Inicia o servidor LSP (trix-lsp) via stdio
   trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]
                                          Abre o app em janela desktop nativa (trix-desktop)
@@ -29,6 +31,7 @@ Uso:
 
 Opções:
   --target=node | --target=web           Alvo de compilação (padrão: node)
+  --no-sourcemap                         Desativa geração de source map (.mjs.map)
   --port <porta> | --port=<porta>        Porta do dev server (padrão: 3000)
   --title <texto>                        Título da janela em 'trix desktop'
   --width <px> | --height <px>           Dimensões da janela em 'trix desktop'
@@ -118,10 +121,31 @@ fn default_output_path(input_path: &str) -> String {
     format!("dist/{stem}.mjs")
 }
 
+fn extract_no_sourcemap(args: &[String]) -> (bool, Vec<String>) {
+    let mut no_sourcemap = false;
+    let mut rest = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg == "--no-sourcemap" {
+            no_sourcemap = true;
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (no_sourcemap, rest)
+}
+
+fn sourcemap_output_path(output_path: &str) -> PathBuf {
+    PathBuf::from(format!("{output_path}.map"))
+}
+
 fn load_and_analyze(
     input_path: &str,
     target: Target,
-) -> (trix::parser::ast::Program, semantic::SemanticContext) {
+) -> (
+    trix::parser::ast::Program,
+    loader::SourceMap,
+    semantic::SemanticContext,
+) {
     // 1. Loader (grafo de imports + lexer + parser + SourceMap)
     let (program, source_map) = loader::load_program(input_path).unwrap_or_else(|e| {
         eprintln!("{}", e.message);
@@ -145,27 +169,63 @@ fn load_and_analyze(
         std::process::exit(1);
     });
 
-    (program, ctx)
+    (program, source_map, ctx)
 }
 
-fn compile_file(input_path: &str, output_path: &str, target: Target) {
-    let (program, ctx) = load_and_analyze(input_path, target);
+fn compile_file(input_path: &str, output_path: &str, target: Target, enable_sourcemap: bool) {
+    let (program, source_map, ctx) = load_and_analyze(input_path, target);
 
-    // 3. Geração de JavaScript (com tree-shaking por alvo)
-    let js = codegen::javascript::generate_for_target(&program, &ctx, target);
+    // 3. Geração de JavaScript (com tree-shaking por alvo e Source Map v3 opcional)
+    let out_path = Path::new(output_path);
+    let options = codegen::javascript::CodegenOptions {
+        source_map: enable_sourcemap,
+        generated_file: out_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string),
+        output_dir: out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| Some(PathBuf::from("."))),
+        loader_source_map: Some(&source_map),
+    };
+    let generated = codegen::javascript::generate_with_options(&program, &ctx, target, &options);
 
-    if let Some(parent) = Path::new(output_path).parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
     }
-    fs::write(output_path, js).unwrap_or_else(|e| {
+    fs::write(output_path, generated.code).unwrap_or_else(|e| {
         eprintln!("Erro ao escrever '{output_path}': {e}");
         std::process::exit(1);
     });
+
+    if let Some(map_json) = generated.source_map {
+        let map_path = sourcemap_output_path(output_path);
+        fs::write(&map_path, map_json).unwrap_or_else(|e| {
+            eprintln!("Erro ao escrever '{}': {e}", map_path.display());
+            std::process::exit(1);
+        });
+    }
 }
 
-fn run_js(output_path: &str) -> i32 {
-    let spawn = |runtime: &str| {
-        Command::new(runtime)
+fn run_js(output_path: &str, enable_sourcemap: bool) -> i32 {
+    let spawn_node = || {
+        let mut cmd = Command::new("node");
+        if enable_sourcemap {
+            cmd.arg("--enable-source-maps");
+        }
+        cmd.arg(output_path)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+    };
+
+    let spawn_bun = || {
+        Command::new("bun")
             .arg(output_path)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
@@ -173,9 +233,9 @@ fn run_js(output_path: &str) -> i32 {
             .status()
     };
 
-    let status = match spawn("node") {
+    let status = match spawn_node() {
         Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => spawn("bun").unwrap_or_else(|e2| {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => spawn_bun().unwrap_or_else(|e2| {
             eprintln!("Erro ao executar runtime JS ('node' e 'bun' não encontrados): {e2}");
             std::process::exit(1);
         }),
@@ -300,7 +360,8 @@ fn cmd_check(args: &[String]) {
 }
 
 fn cmd_build(args: &[String], usage: &str) {
-    let (target, rest) = extract_target(args).unwrap_or_else(|msg| {
+    let (no_sourcemap, args) = extract_no_sourcemap(args);
+    let (target, rest) = extract_target(&args).unwrap_or_else(|msg| {
         eprintln!("{msg}");
         std::process::exit(1);
     });
@@ -316,13 +377,14 @@ fn cmd_build(args: &[String], usage: &str) {
         .get(1)
         .cloned()
         .unwrap_or_else(|| default_output_path(input_path));
-    compile_file(input_path, &output_path, target);
+    compile_file(input_path, &output_path, target, !no_sourcemap);
     println!("Compilado com sucesso: {output_path}");
 }
 
 fn cmd_dev(args: &[String]) {
-    let usage = "Uso: trix dev <arquivo.txr> [--port <porta>]";
-    let (port, rest) = extract_port(args).unwrap_or_else(|msg| {
+    let usage = "Uso: trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap]";
+    let (no_sourcemap, args) = extract_no_sourcemap(args);
+    let (port, rest) = extract_port(&args).unwrap_or_else(|msg| {
         eprintln!("{msg}");
         std::process::exit(1);
     });
@@ -334,7 +396,7 @@ fn cmd_dev(args: &[String]) {
         eprintln!("{usage}");
         std::process::exit(1);
     }
-    if let Err(err) = dev_server::run_dev_server(entry_path, port) {
+    if let Err(err) = dev_server::run_dev_server_with_options(entry_path, port, no_sourcemap) {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -445,9 +507,9 @@ fn cmd_fmt(args: &[String]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]");
-        eprintln!("     trix run <arquivo.txr> [saida.mjs]");
-        eprintln!("     trix dev <arquivo.txr> [--port <porta>]");
+        eprintln!("Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]");
+        eprintln!("     trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]");
+        eprintln!("     trix dev <arquivo.txr> [--port <porta>] [--no-sourcemap]");
         eprintln!("     trix lsp");
         eprintln!("     trix desktop <arquivo.txr> [--title \"...\"] [--width 1024] [--height 720]");
         eprintln!("     trix check [--json] [--target=node|--target=web] <arquivo.txr>");
@@ -469,24 +531,27 @@ fn main() {
         "build" => {
             cmd_build(
                 &args[2..],
-                "Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web]",
+                "Uso: trix build <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]",
             );
         }
         "run" => {
-            let Some(input_path) = args.get(2) else {
-                eprintln!("Uso: trix run <arquivo.txr> [saida.mjs]");
+            let usage = "Uso: trix run <arquivo.txr> [saida.mjs] [--no-sourcemap]";
+            let (no_sourcemap, rest) = extract_no_sourcemap(&args[2..]);
+            let Some(input_path) = rest.first() else {
+                eprintln!("{usage}");
                 std::process::exit(1);
             };
-            if args.len() > 4 {
-                eprintln!("Uso: trix run <arquivo.txr> [saida.mjs]");
+            if input_path.starts_with('-') || rest.len() > 2 {
+                eprintln!("{usage}");
                 std::process::exit(1);
             }
-            let output_path = args
-                .get(3)
+            let output_path = rest
+                .get(1)
                 .cloned()
                 .unwrap_or_else(|| default_output_path(input_path));
-            compile_file(input_path, &output_path, Target::Node);
-            std::process::exit(run_js(&output_path));
+            let enable_sourcemap = !no_sourcemap;
+            compile_file(input_path, &output_path, Target::Node, enable_sourcemap);
+            std::process::exit(run_js(&output_path, enable_sourcemap));
         }
         "dev" => {
             cmd_dev(&args[2..]);
@@ -508,7 +573,7 @@ fn main() {
         _input_path => {
             cmd_build(
                 &args[1..],
-                "Uso: trix <arquivo.txr> [saida.mjs] [--target=node|--target=web]",
+                "Uso: trix <arquivo.txr> [saida.mjs] [--target=node|--target=web] [--no-sourcemap]",
             );
         }
     }

@@ -15,7 +15,7 @@ use trix::parser::ast::{
     AccessStep, BlockDef, CallArg, Condition, Expr, ExprKind, FnDef, ForSource, Param, Program,
     Stmt, TopLevelItem, VarType,
 };
-use trix::semantic::symbols::{StructInfo, SymbolTable};
+use trix::semantic::symbols::{ExternFnInfo, ExternModuleInfo, StructInfo, SymbolTable};
 use trix::Target;
 
 use crate::completion;
@@ -89,6 +89,7 @@ struct LocalScope {
     vars: HashMap<String, ScopeVar>,
     in_fn: bool,
     enclosing_struct: Option<String>,
+    enclosing_extern: Option<String>,
 }
 
 pub struct AnalysisState {
@@ -481,7 +482,7 @@ impl AnalysisState {
             }
         }
 
-        // `load:blockName` / `kill:blockName` / `attribute:varName`.
+        // `load:blockName` / `kill:blockName` / `attribute:varName` / `<extern_alias>:<fn>`.
         if let Some(before_colon) = before.strip_suffix(':') {
             if let Some(prefix) = trailing_ident(before_colon) {
                 match prefix {
@@ -493,7 +494,24 @@ impl AnalysisState {
                     "attribute" => {
                         return self.hover_variable(word, &scope, &analysis.symbols);
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(ext) = analysis.symbols.externs.get(prefix) {
+                            if let Some(fn_info) = ext.functions.get(word) {
+                                return Some(markdown_hover(&format_extern_fn_hover(
+                                    ext, word, fn_info,
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inside an `extern` block on a declared function name.
+        if let Some(ref alias) = scope.enclosing_extern {
+            if let Some(ext) = analysis.symbols.externs.get(alias) {
+                if let Some(fn_info) = ext.functions.get(word) {
+                    return Some(markdown_hover(&format_extern_fn_hover(ext, word, fn_info)));
                 }
             }
         }
@@ -544,6 +562,14 @@ impl AnalysisState {
             return Some(markdown_hover(&format!(
                 "```trix\n{}\n```",
                 format_struct_def(word, s_info)
+            )));
+        }
+
+        // Extern module alias.
+        if let Some(ext) = analysis.symbols.externs.get(word) {
+            return Some(markdown_hover(&format!(
+                "```trix\n{}\n```",
+                format_extern_module_def(ext)
             )));
         }
 
@@ -636,7 +662,18 @@ impl AnalysisState {
                                 .map(GotoDefinitionResponse::Scalar);
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(ext) = analysis.symbols.externs.get(prefix) {
+                            if let Some(fn_info) = ext.functions.get(word) {
+                                return span_to_location(
+                                    &analysis.source_map,
+                                    fn_info.span,
+                                    Some(word),
+                                )
+                                .map(GotoDefinitionResponse::Scalar);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -673,6 +710,12 @@ impl AnalysisState {
                 .map(GotoDefinitionResponse::Scalar);
         }
 
+        // Extern module alias definition.
+        if let Some(ext) = analysis.symbols.externs.get(word) {
+            return span_to_location(&analysis.source_map, ext.span, Some(word))
+                .map(GotoDefinitionResponse::Scalar);
+        }
+
         None
     }
 
@@ -698,6 +741,12 @@ impl AnalysisState {
                             &analysis.symbols,
                         );
                         return Some(CompletionResponse::Array(items));
+                    }
+                }
+
+                if let Some(analysis) = self.analysis_for_file(&file_path) {
+                    if let Some(ext) = analysis.symbols.externs.get(module_or_kw) {
+                        return Some(CompletionResponse::Array(extern_action_completions(ext)));
                     }
                 }
             }
@@ -832,6 +881,27 @@ impl AnalysisState {
                     });
                 }
             }
+
+            // Extern module aliases (hidden inside pure `fn`).
+            if !scope.in_fn {
+                let mut extern_names: Vec<&String> = analysis.symbols.externs.keys().collect();
+                extern_names.sort();
+                for alias in extern_names {
+                    if seen.insert(alias.clone()) {
+                        let ext = &analysis.symbols.externs[alias];
+                        items.push(CompletionItem {
+                            label: alias.clone(),
+                            kind: Some(CompletionItemKind::MODULE),
+                            detail: Some(format!("extern '{}' as {}", ext.specifier, ext.alias)),
+                            documentation: Some(Documentation::MarkupContent(MarkupContent {
+                                kind: MarkupKind::Markdown,
+                                value: format!("```trix\n{}\n```", format_extern_module_def(ext)),
+                            })),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
         }
 
         for item in completion::directive_snippets() {
@@ -897,6 +967,7 @@ fn detect_analysis_target(program: &Program) -> Target {
             TopLevelItem::FnDef(f) => scan.stmts(&f.body),
             TopLevelItem::Stmt(s) => scan.stmt(s),
             TopLevelItem::Import { .. }
+            | TopLevelItem::ExternBlock(_)
             | TopLevelItem::VarsBlock(_)
             | TopLevelItem::StructDef(_) => {}
         }
@@ -1518,6 +1589,83 @@ fn format_struct_def(name: &str, info: &StructInfo) -> String {
     format!("struct {name}(\n{body}\n)")
 }
 
+fn format_extern_fn_signature(fn_name: &str, info: &ExternFnInfo) -> String {
+    let prefix = if info.is_async { "async fn" } else { "fn" };
+    let params = info
+        .params
+        .iter()
+        .map(|(pname, pty)| format!("{}: {pname}", format_var_type(pty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match &info.return_type {
+        Some(rt) => format!("{prefix} {fn_name}({params}) -> {}", format_var_type(rt)),
+        None => format!("{prefix} {fn_name}({params})"),
+    }
+}
+
+fn format_extern_module_def(ext: &ExternModuleInfo) -> String {
+    if ext.order.is_empty() {
+        return format!("extern '{}' as {} ()", ext.specifier, ext.alias);
+    }
+    let body = ext
+        .order
+        .iter()
+        .filter_map(|fname| {
+            ext.functions
+                .get(fname)
+                .map(|info| format!("  {}", format_extern_fn_signature(fname, info)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("extern '{}' as {} (\n{body}\n)", ext.specifier, ext.alias)
+}
+
+fn format_extern_fn_hover(ext: &ExternModuleInfo, fn_name: &str, info: &ExternFnInfo) -> String {
+    let sig = format_extern_fn_signature(fn_name, info);
+    let ret_note = if info.return_type.is_none() {
+        " -> void"
+    } else {
+        ""
+    };
+    format!(
+        "```trix\n{sig}{ret_note}\n```\n\nExterno de `extern '{}' as {}` (`{}:{}`).",
+        ext.specifier, ext.alias, ext.alias, fn_name
+    )
+}
+
+fn extern_action_completions(ext: &ExternModuleInfo) -> Vec<CompletionItem> {
+    ext.order
+        .iter()
+        .filter_map(|fname| {
+            let info = ext.functions.get(fname)?;
+            let sig = format_extern_fn_signature(fname, info);
+            let detail = match &info.return_type {
+                Some(_) => sig.clone(),
+                None => format!("{sig} -> void"),
+            };
+            let params: Vec<String> = info
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (pname, _))| format!("${{{}:{}}}", i + 1, pname))
+                .collect();
+            let snippet = format!("{fname}({})", params.join(", "));
+            Some(CompletionItem {
+                label: fname.clone(),
+                kind: Some(CompletionItemKind::FUNCTION),
+                detail: Some(detail),
+                documentation: Some(Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: format_extern_fn_hover(ext, fname, info),
+                })),
+                insert_text: Some(snippet),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 fn build_scope_at(program: &Program, symbols: &SymbolTable, global_offset: usize) -> LocalScope {
     let mut scope = LocalScope::default();
 
@@ -1560,6 +1708,12 @@ fn build_scope_at(program: &Program, symbols: &SymbolTable, global_offset: usize
                         );
                     }
                     collect_scope_stmts(&f.body, global_offset, symbols, &mut scope);
+                    return scope;
+                }
+            }
+            TopLevelItem::ExternBlock(ext) => {
+                if ext.span.start <= global_offset && global_offset <= ext.span.end {
+                    scope.enclosing_extern = Some(ext.alias.clone());
                     return scope;
                 }
             }

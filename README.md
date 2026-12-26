@@ -6,7 +6,19 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.6.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.7.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+
+## Destaques da v1.7.0
+
+- **Interoperabilidade Tipada JS/npm (`extern`):**
+  - Importe módulos ESM locais (`./helper.mjs`), `node:*` ou pacotes npm com contrato de tipos verificado em tempo de compilação: `extern './helper.mjs' as helper ( fn clamp(...) -> num, async fn fetchLabel(...) -> text )`.
+  - Suporte a `fn` síncrona, `async fn` (com `await` + `AbortController`) e `void` opcional, compartilhamento cross-file via `import`, reescrita automática de caminhos relativos, checagem de pureza `E034` (`fn`/`let`), colisões `E030`, aridade `E037` e formatação idempotente em `trix fmt`.
+  - Suporte completo no **`trix-lsp`** (`completion` após `<alias>:`, `hover` e `go-to-definition` cross-file) e na extensão **VS Code `1.7.0`** (highlight de `extern`, `async` e `as` contextual).
+- **Source Maps v3 em Rust Puro (Zero Deps):**
+  - `trix build`, `trix run` e `trix dev` emitem `<saida>.mjs.map` (Source Map v3 com VLQ) e `//# sourceMappingURL=...` por padrão (desativável via `--no-sourcemap`).
+  - `trix run` executa automaticamente com `node --enable-source-maps`, exibindo stack traces apontando para o arquivo `.txr` e linha originais.
+- **Showcase de Interoperabilidade (`examples/interop_demo/`):**
+  - [`examples/interop_demo/app.txr`](./examples/interop_demo/app.txr) + [`examples/interop_demo/helper.mjs`](./examples/interop_demo/helper.mjs) demonstrando chamadas `extern` síncronas (`helper:clamp`) e assíncronas (`helper:fetchLabel`).
 
 ## Destaques da v1.6.0
 
@@ -108,7 +120,8 @@ cargo run -- fmt examples/calc.txr
 cargo run -- fmt --check examples/calc.txr
 printf "main(\nconsole:printLine('ok')\n)\n" | cargo run -- fmt --stdin
 
-# Compilar e executar imediatamente (usa node, com fallback para bun)
+# Compilar e executar imediatamente (usa node --enable-source-maps, com fallback para bun)
+cargo run -- run examples/interop_demo/app.txr
 cargo run -- run examples/v12_demo.txr
 cargo run -- run examples/v11_demo.txr
 cargo run -- run examples/v09_demo.txr

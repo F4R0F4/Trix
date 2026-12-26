@@ -573,9 +573,9 @@ pub fn builtin_type_completions() -> Vec<CompletionItem> {
 
 pub fn keyword_completions() -> Vec<CompletionItem> {
     [
-        "vars", "struct", "fn", "return", "import", "let", "if", "then", "else", "end", "while",
-        "for", "in", "break", "continue", "try", "catch", "throw", "or", "and", "not", "true",
-        "false",
+        "vars", "struct", "fn", "return", "import", "extern", "async", "let", "if", "then", "else",
+        "end", "while", "for", "in", "break", "continue", "try", "catch", "throw", "or", "and",
+        "not", "true", "false",
     ]
     .into_iter()
     .map(|kw| CompletionItem {

@@ -1,6 +1,6 @@
-# Trix `v1.6.0` — Referência Rápida da Linguagem
+# Trix `v1.7.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.6.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.7.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -28,16 +28,16 @@ Fonte da verdade: compilador Rust `v1.6.0` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 - **Identificadores:** Unicode (`is_alphabetic() || '_'` seguido de `is_alphanumeric() || '_'`).
 - **Delimitadores / símbolos especiais:** `( )` `[ ]` `:` `,` `.` `..` `->` `|` `=` `==` `!=` `<` `<=` `>` `>=` `+` `-` `*` `/` `%`.
 
-### As 32 Palavras Reservadas
+### As 34 Palavras Reservadas
 
 | Categoria | Palavras |
 | --- | --- |
-| Estrutura / Declaração | `vars`, `struct`, `fn`, `return`, `import`, `let`, `attribute` |
+| Estrutura / Declaração | `vars`, `struct`, `fn`, `return`, `import`, `extern`, `async`, `let`, `attribute` |
 | Tipos | `num`, `text`, `char`, `bool`, `list`, `map` |
 | Fluxo / Erros | `if`, `then`, `else`, `end`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw` |
 | Lógicos / Ciclo / Literais | `or`, `and`, `not`, `load`, `kill`, `true`, `false` |
 
-> `console`, `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo (não reservados). `list`, `map` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
+> `as` é contextual (usado apenas em `extern '<specifier>' as <alias> (...)`). `console`, `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo (não reservados). `list`, `map` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
 
 ---
 
@@ -119,7 +119,7 @@ let (list:len(items) = count)
 - Avaliada da esquerda para a direita quando `destino` é lido (getter JS em `state`).
 - **Alvo único e somente-leitura** (`attribute:` no alvo e dois `let` para o mesmo alvo dão erro).
 - **Escopo:** apenas no nível superior ou corpo direto de bloco. **Proibido** dentro de `if`/`else`, `while`/`for`, `try`/`catch` e `fn`.
-- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:`, `dom:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`) e `map:` (`set`, `remove`, `clear`).
+- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:`, `dom:`, módulos `extern` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`) e `map:` (`set`, `remove`, `clear`).
 - **Detecção de ciclos (DFS 3-cores):** detecta ciclos diretos e indiretos, inclusive através de argumentos de `fn`, listas e campos de `struct`.
 
 ### Regras de Escopo e Shadowing (`v1.0.1`)
@@ -306,10 +306,10 @@ try (
 
 | Comando | Ação |
 | --- | --- |
-| `trix build <arq.txr> [saida.mjs] [--target=node\|--target=web]` | Compila (com imports e tree-shaking) para bundle único (padrão `dist/<stem>.mjs`, alvo padrão `node`) |
-| `trix <arq.txr> [saida.mjs] [--target=node\|--target=web]` | Alias retrocompatível para `trix build` |
-| `trix run <arq.txr> [saida.mjs]` | Compila (`--target=node`) e executa via `node` (fallback `bun`), herdando `stdio` |
-| `trix dev <arq.txr> [--port <n>]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
+| `trix build <arq.txr> [saida.mjs] [--target=node\|--target=web] [--no-sourcemap]` | Compila (com imports, tree-shaking e Source Map v3 `.mjs.map`) para bundle único (padrão `dist/<stem>.mjs`, alvo padrão `node`) |
+| `trix <arq.txr> [saida.mjs] [--target=node\|--target=web] [--no-sourcemap]` | Alias retrocompatível para `trix build` |
+| `trix run <arq.txr> [saida.mjs] [--no-sourcemap]` | Compila (`--target=node`) e executa via `node --enable-source-maps` (fallback `bun`), herdando `stdio` |
+| `trix dev <arq.txr> [--port <n>] [--no-sourcemap]` | Inicia servidor HTTP local (`127.0.0.1`, padrão `3000`) com `--target=web`, emissão de `.mjs.map`, watch de `.txr`/`.html`/`.css` e live reload via SSE (`/__trix_events`) |
 | `trix lsp` | Inicia o servidor LSP oficial (`trix-lsp`, localizado ao lado de `trix` ou no `PATH`) via `stdio` |
 | `trix desktop <arq.txr> [--title "..."] [--width 1024] [--height 720]` | Abre o app em janela desktop nativa (`trix-desktop`) via WebView com protocolo `trix://` e ponte IPC `window.trixDesktop` |
 | `trix check [--target=node\|--target=web] <arq.txr>` | Valida loader + semântica (incluindo compatibilidade de alvo `E039`) sem emitir `.mjs` |
@@ -333,8 +333,29 @@ try (
     - `window.trixDesktop.close()` — fecha a janela e encerra o processo.
     - `await window.trixDesktop.storageSave(key, value)` — salva UTF-8 no diretório local de dados (`$XDG_DATA_HOME/trix-desktop` ou `$HOME/.local/share/trix-desktop`) com sanitização estrita de chave (`[A-Za-z0-9_-]`, máx. 64 chars).
     - `await window.trixDesktop.storageLoad(key)` — lê o valor salvo ou retorna `null` se ausente.
-- **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:`, auto-detecção de `Target::Web` quando há `dom:*` sem `file:*`/`console:read*` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas, campos de `struct` e ações dos 11 módulos da stdlib incluindo `dom:`), `go-to-definition` entre arquivos `.txr`, `completion` (`:` para os 11 módulos da stdlib e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
-- **Extensão VS Code (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep com configuração opcional `trix.lspPath` e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido.
+- **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:`, auto-detecção de `Target::Web` quando há `dom:*` sem `file:*`/`console:read*` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas, campos de `struct`, módulos/funções `extern` e ações dos 11 módulos da stdlib incluindo `dom:`), `go-to-definition` entre arquivos `.txr` (incluindo blocos e funções `extern`), `completion` (`:` para stdlib + aliases `extern` e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
+- **Extensão VS Code (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep com configuração opcional `trix.lspPath`, highlight de `extern`/`async`/`as` e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido.
+
+### Interoperabilidade Tipada JS/npm (`extern`, `v1.7.0`)
+
+```trix
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+  fn notify(text: msg)
+)
+```
+
+- **Sintaxe e escopo:** declaração de topo (`extern '<specifier>' as <alias> (...)`), compartilhável entre múltiplos arquivos `.txr` via `import`.
+- **Tipagem e chamadas:** chamadas via `<alias>:<fn>(...)`; tipo de retorno opcional (`-> T`; omitido = `void`, rejeitado em expressão com `E031`). Interpolação rejeitada (`E031`); aridade ou função ausente gera `E037`.
+- **Colisões e pureza:** alias não pode colidir com stdlib nem outro `extern` (`E030`), nem funções duplicadas no mesmo bloco (`E030`). Chamadas `extern` são sempre impuras (rejeitadas em `fn` pura e em `let` com `E034`).
+- **Codegen ESM:** gera `import * as _ext_<alias> from '<specifier>';` após os imports `node:*`, reescrevendo caminhos relativos (`./`, `../`) do arquivo `.txr` de origem para o diretório do bundle `.mjs`. Funções `async fn` recebem `await` e checagem cooperativa de `AbortController`.
+
+### Source Maps v3 em Rust Puro (`v1.7.0`)
+
+- **Geração zero-dep (`src/codegen/sourcemap.rs`):** `trix build`, `trix run` e `trix dev` emitem automaticamente `<saida>.mjs.map` (Source Map v3 com `version: 3`, `file`, `sources`, `sourcesContent` e `mappings` Base64 VLQ) e anexam `//# sourceMappingURL=<nome>.mjs.map` ao `.mjs`.
+- **Stack traces nativos:** `trix run` invoca `node --enable-source-maps` automaticamente, exibindo arquivos `.txr` e linhas originais em exceções de runtime.
+- **Desativação opcional:** passe `--no-sourcemap` em `trix build`, `trix run` ou `trix dev` para suprimir `.mjs.map` e `//# sourceMappingURL=...`.
 
 ### Alvos de Compilação, Tree-Shaking e `trix dev` (`v1.3.0`)
 
@@ -356,7 +377,7 @@ try (
 - **Chave de `map<K, V>` não primitiva** (`list`/`struct`/`map`) gera `E031`; em **`json:stringify`/`json:parse`**, apenas `map<text, V>` é aceito (`K != text` gera `E031`).
 - **`[]`, `map()` ou `json:parse(raw)` sem tipo esperado no contexto** gera erro semântico `E038`.
 - **`vars(...)` local ou `let` dentro de `if`/`while`/`for`/`try`/`catch`** é erro (`let` também é proibido em `fn`).
-- **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:`, `http:` e `dom:` são proibidos em `fn` e `let` (`E034`).
+- **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:`, `http:`, `dom:` e módulos `extern` são proibidos em `fn` e `let` (`E034`).
 - **Comparação encadeada** (`a < b < c`) é erro; `if x then ...` exige `x: bool` (sem *truthiness*).
 - **`attribute:` em parâmetro, `for`, `catch` ou alvo de `let`** é erro semântico.
 - **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.

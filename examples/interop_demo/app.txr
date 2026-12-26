@@ -1,0 +1,18 @@
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+)
+
+vars(
+  num: clamped
+  text: label
+)
+
+main(
+  attribute:clamped = helper:clamp(150, 0, 100)
+  attribute:label = helper:fetchLabel('trix-17')
+  console:printLine('clamped=' clamped)
+  console:printLine('label=' label)
+)
+
+load:main()

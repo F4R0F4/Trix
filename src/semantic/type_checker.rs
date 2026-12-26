@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use crate::lexer::Span;
 use crate::parser::ast::*;
 use crate::semantic::symbols::{
-    is_primitive_map_key, SemanticError, StructInfo, SymbolTable, MAP_KEY_HINT,
+    is_primitive_map_key, ExternModuleInfo, SemanticError, StructInfo, SymbolTable, MAP_KEY_HINT,
 };
 
 const JSON_MAP_KEY_HINT: &str =
@@ -77,6 +77,7 @@ pub fn check_program_for_target(
         match item {
             TopLevelItem::VarsBlock(_)
             | TopLevelItem::StructDef(_)
+            | TopLevelItem::ExternBlock(_)
             | TopLevelItem::Import { .. } => {}
             TopLevelItem::FnDef(f) => {
                 let mut locals: HashMap<String, LocalVarInfo> = HashMap::new();
@@ -206,6 +207,7 @@ fn check_target_program(
         match item {
             TopLevelItem::VarsBlock(_)
             | TopLevelItem::StructDef(_)
+            | TopLevelItem::ExternBlock(_)
             | TopLevelItem::Import { .. } => {}
             TopLevelItem::FnDef(f) => {
                 for stmt in &f.body {
@@ -2471,6 +2473,24 @@ fn check_call(
         _ => {}
     }
 
+    if let Some(ext_mod) = symbols.externs.get(module) {
+        return check_extern_call(
+            ext_mod,
+            module,
+            action,
+            args,
+            span,
+            symbols,
+            let_targets,
+            locals,
+            fn_ctx,
+            in_let,
+            json_parse_types,
+            errors,
+            expect_value,
+        );
+    }
+
     if fn_ctx.is_some() {
         errors.push(
             SemanticError::new(
@@ -2640,6 +2660,167 @@ fn check_typed_arg(
             );
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_extern_call(
+    ext_mod: &ExternModuleInfo,
+    module: &str,
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    if fn_ctx.is_some() {
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!(
+                    "Função pura 'fn' não pode chamar função externa '{}:{}'",
+                    module, action
+                ),
+            )
+            .with_hint(
+                "Chamadas 'extern' são consideradas impuras e não podem ser usadas em 'fn'; mova a chamada para um bloco.",
+            ),
+        );
+        return None;
+    }
+
+    if in_let {
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!(
+                    "Fórmula 'let' não pode chamar função externa '{}:{}'",
+                    module, action
+                ),
+            )
+            .with_hint(
+                "Chamadas 'extern' são consideradas impuras e não podem ser usadas em fórmulas 'let'; atribua o resultado em um bloco usando 'attribute:'.",
+            ),
+        );
+        return None;
+    }
+
+    let Some(fn_info) = ext_mod.functions.get(action) else {
+        for arg in args {
+            match arg {
+                CallArg::Expr(e) => {
+                    infer_expr(
+                        e,
+                        None,
+                        symbols,
+                        let_targets,
+                        locals,
+                        fn_ctx,
+                        in_let,
+                        json_parse_types,
+                        errors,
+                    );
+                }
+                CallArg::Interpolated(parts) => {
+                    for p in parts {
+                        infer_expr(
+                            p,
+                            None,
+                            symbols,
+                            let_targets,
+                            locals,
+                            fn_ctx,
+                            in_let,
+                            json_parse_types,
+                            errors,
+                        );
+                    }
+                }
+            }
+        }
+        errors.push(SemanticError::new(
+            "E037",
+            span,
+            format!(
+                "Função '{}' não declarada no módulo extern '{}'",
+                action, module
+            ),
+        ));
+        return None;
+    };
+
+    if expect_value && fn_info.return_type.is_none() {
+        errors.push(
+            SemanticError::new(
+                "E031",
+                span,
+                format!(
+                    "Ação extern '{}:{}' não retorna valor (void) e não pode ser usada em expressão",
+                    module, action
+                ),
+            )
+            .with_hint(format!(
+                "Chame '{}:{}(...)' como uma instrução separada.",
+                module, action
+            )),
+        );
+    }
+
+    if args.len() != fn_info.params.len() {
+        errors.push(SemanticError::new(
+            "E037",
+            span,
+            format!(
+                "'{}:{}' espera {} argumento(s), mas recebeu {}",
+                module,
+                action,
+                fn_info.params.len(),
+                args.len()
+            ),
+        ));
+    }
+
+    for (i, arg) in args.iter().enumerate() {
+        if let Some((param_name, expected_ty)) = fn_info.params.get(i) {
+            let arg_label = format!("argumento '{}' ({})", param_name, i + 1);
+            check_typed_arg(
+                arg,
+                module,
+                action,
+                &arg_label,
+                expected_ty,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        } else if let Some(expr) = expect_module_expr_arg(arg, module, action, span, errors) {
+            infer_expr(
+                expr,
+                None,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+        }
+    }
+
+    fn_info.return_type.clone()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4819,5 +5000,167 @@ fn check_list_call(
             errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'list:{}'", action)));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lexer::Lexer;
+    use crate::parser::parser::Parser;
+    use crate::semantic::{analyze_for_target, symbols::SemanticError};
+    use crate::Target;
+
+    fn check(src: &str, target: Target) -> Result<(), Vec<SemanticError>> {
+        let tokens = Lexer::new(src).tokenize().expect("lexer ok");
+        let program = Parser::new(tokens).parse_program().expect("parser ok");
+        analyze_for_target(&program, target).map(|_| ())
+    }
+
+    #[test]
+    fn extern_valid_in_node_and_web_targets() {
+        let src = "\
+struct Item(
+  text: id
+  num: qty
+)
+
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+  fn logTag(text: tag)
+  fn summarize(Item: item) -> map<text, num>
+)
+
+vars(
+  num: n
+  text: label
+  map<text, num>: summary
+)
+
+main(
+  attribute:n = helper:clamp(150, 0, 100)
+  attribute:label = helper:fetchLabel('abc')
+  helper:logTag('ok')
+  attribute:summary = helper:summarize(Item(id = 'a', qty = 2))
+)
+";
+        assert!(check(src, Target::Node).is_ok());
+        assert!(check(src, Target::Web).is_ok());
+    }
+
+    #[test]
+    fn extern_symbol_collisions_and_type_validation() {
+        for stdlib in [
+            "console", "list", "map", "math", "text", "json", "convert", "file", "time", "http",
+            "dom",
+        ] {
+            let src = format!("extern './x.mjs' as {stdlib} ( fn f() -> num )");
+            let errs = check(&src, Target::Node).unwrap_err();
+            assert!(errs.iter().any(|e| e.code == "E030"), "stdlib={stdlib}: {errs:?}");
+        }
+
+        let dup_alias = "\
+extern './a.mjs' as h ( fn a() -> num )
+extern './b.mjs' as h ( fn b() -> num )
+";
+        assert!(check(dup_alias, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E030"));
+
+        let dup_fn = "extern './a.mjs' as h ( fn a() -> num\n fn a() -> text )";
+        assert!(check(dup_fn, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E030"));
+
+        let bad_struct = "extern './a.mjs' as h ( fn a(Ghost: g) -> num )";
+        assert!(check(bad_struct, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E030"));
+
+        let bad_ret_struct = "extern './a.mjs' as h ( fn a() -> Ghost )";
+        assert!(check(bad_ret_struct, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E030"));
+
+        let bad_map_key = "extern './a.mjs' as h ( fn a(map<list<num>, text>: m) -> num )";
+        assert!(check(bad_map_key, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E031"));
+    }
+
+    #[test]
+    fn extern_call_purity_arity_types_void_and_interpolation() {
+        let in_fn = "\
+extern './a.mjs' as h ( fn add(num: a, num: b) -> num )
+fn f() -> num (
+  return h:add(1, 2)
+)
+";
+        let errs = check(in_fn, Target::Node).unwrap_err();
+        assert!(errs.iter().any(|e| e.code == "E034" && e.hint.is_some()));
+
+        let in_let = "\
+extern './a.mjs' as h ( fn add(num: a, num: b) -> num )
+vars( num: x, y )
+main(
+  let (h:add(x, 1) = y)
+)
+";
+        let errs = check(in_let, Target::Node).unwrap_err();
+        assert!(errs.iter().any(|e| e.code == "E034" && e.hint.is_some()));
+
+        let unknown_fn = "\
+extern './a.mjs' as h ( fn ok() -> num )
+main( h:missing() )
+";
+        assert!(check(unknown_fn, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E037"));
+
+        let bad_arity = "\
+extern './a.mjs' as h ( fn add(num: a, num: b) -> num )
+vars( num: x )
+main( attribute:x = h:add(1) )
+";
+        assert!(check(bad_arity, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E037"));
+
+        let bad_type = "\
+extern './a.mjs' as h ( fn add(num: a, num: b) -> num )
+vars( num: x )
+main( attribute:x = h:add(1, 'dois') )
+";
+        assert!(check(bad_type, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E031"));
+
+        let interp = "\
+extern './a.mjs' as h ( fn log(text: s) )
+vars( text: who )
+main( h:log('hi ' who) )
+";
+        assert!(check(interp, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E031"));
+
+        let void_expr = "\
+extern './a.mjs' as h ( fn log(text: s) )
+vars( text: x )
+main( attribute:x = h:log('hi') )
+";
+        assert!(check(void_expr, Target::Node)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "E031"));
     }
 }

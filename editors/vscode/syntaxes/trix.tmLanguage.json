@@ -4,6 +4,7 @@
   "scopeName": "source.trix",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#extern-declaration" },
     { "include": "#strings" },
     { "include": "#module-calls" },
     { "include": "#fn-definition" },
@@ -63,13 +64,27 @@
         }
       ]
     },
+    "extern-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(extern)\\s+('(?:\\\\[nt'\\\\]|[^'\\\\])*')\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.declaration.trix" },
+            "2": { "name": "string.quoted.single.trix" },
+            "3": { "name": "keyword.other.trix" },
+            "4": { "name": "entity.name.namespace.trix" }
+          }
+        }
+      ]
+    },
     "fn-definition": {
       "patterns": [
         {
-          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(?:(async)\\s+)?(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.other.declaration.trix" },
-            "2": { "name": "entity.name.function.trix" }
+            "1": { "name": "storage.modifier.async.trix" },
+            "2": { "name": "keyword.other.declaration.trix" },
+            "3": { "name": "entity.name.function.trix" }
           }
         },
         {
@@ -93,7 +108,7 @@
         },
         {
           "name": "keyword.other.declaration.trix",
-          "match": "\\b(vars|struct|let|fn|import)\\b"
+          "match": "\\b(vars|struct|let|fn|import|extern|async)\\b"
         },
         {
           "name": "keyword.other.trix",

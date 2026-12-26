@@ -529,4 +529,41 @@ main(
             "mensagem inesperada: {lex_err}"
         );
     }
+
+    #[test]
+    fn formats_extern_blocks_idempotently() {
+        let src = "\
+extern './helper.mjs'   as   helper (
+fn   clamp(num: val,num: min,num: max) -> num
+async   fn fetchLabel(text: id) -> text
+fn logTag(text: tag) <> sem retorno
+)
+
+extern 'node:crypto' as crypto (
+fn randomUUID() -> text
+)
+
+main(
+attribute:n = helper:clamp(150,0,100)
+helper:logTag('ok')
+)";
+        let expected = "\
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+  fn logTag(text: tag) <> sem retorno
+)
+
+extern 'node:crypto' as crypto (
+  fn randomUUID() -> text
+)
+
+main(
+  attribute:n = helper:clamp(150, 0, 100)
+  helper:logTag('ok')
+)
+";
+        let got = assert_idempotent(src);
+        assert_eq!(got, expected);
+    }
 }

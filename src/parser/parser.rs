@@ -28,6 +28,9 @@ impl Parser {
         while !self.is_eof() {
             match self.peek_kind() {
                 TokenKind::Import => items.push(self.parse_import()?),
+                TokenKind::Extern => {
+                    items.push(TopLevelItem::ExternBlock(self.parse_extern_block()?))
+                }
                 TokenKind::Vars => items.push(TopLevelItem::VarsBlock(self.parse_vars_block()?)),
                 TokenKind::Struct => {
                     items.push(TopLevelItem::StructDef(self.parse_struct_def()?))
@@ -73,6 +76,202 @@ impl Parser {
                 col: tok.col,
             }),
         }
+    }
+
+    // extern './helper.mjs' as helper ( fn foo(num: x) -> num ... )
+    fn parse_extern_block(&mut self) -> Result<ExternDef, ParseError> {
+        let start = self
+            .expect(&TokenKind::Extern, "Esperado 'extern'")?
+            .span
+            .start;
+        let spec_tok = self.peek().clone();
+        let specifier = match spec_tok.kind {
+            TokenKind::StringLit(s) => {
+                self.advance();
+                if s.trim().is_empty() {
+                    return Err(ParseError {
+                        code: "E012",
+                        message: "O caminho/pacote em 'extern' não pode ser vazio".to_string(),
+                        hint: Some(
+                            "Informe um caminho relativo (ex.: './helper.mjs') ou pacote/módulo Node (ex.: 'node:crypto')."
+                                .to_string(),
+                        ),
+                        span: spec_tok.span,
+                        line: spec_tok.line,
+                        col: spec_tok.col,
+                    });
+                }
+                s
+            }
+            other => {
+                return Err(ParseError {
+                    code: "E012",
+                    message: format!(
+                        "Esperado caminho/pacote em string após 'extern' (encontrado {:?})",
+                        other
+                    ),
+                    hint: Some(
+                        "Use aspas simples: extern './helper.mjs' as helper ( ... ).".to_string(),
+                    ),
+                    span: spec_tok.span,
+                    line: spec_tok.line,
+                    col: spec_tok.col,
+                });
+            }
+        };
+
+        let as_tok = self.peek().clone();
+        match &as_tok.kind {
+            TokenKind::Ident(word) if word == "as" => {
+                self.advance();
+            }
+            TokenKind::Newline => {
+                self.skip_newlines();
+                let next_tok = self.peek().clone();
+                match &next_tok.kind {
+                    TokenKind::Ident(word) if word == "as" => {
+                        self.advance();
+                    }
+                    other => {
+                        return Err(ParseError {
+                            code: "E012",
+                            message: format!(
+                                "Esperado 'as' após o especificador em 'extern' (encontrado {:?})",
+                                other
+                            ),
+                            hint: Some(
+                                "Sintaxe esperada: extern './helper.mjs' as helper ( ... )."
+                                    .to_string(),
+                            ),
+                            span: next_tok.span,
+                            line: next_tok.line,
+                            col: next_tok.col,
+                        });
+                    }
+                }
+            }
+            TokenKind::StringLit(_) | TokenKind::LParen | TokenKind::Ident(_) | TokenKind::Plus => {
+                return Err(ParseError {
+                    code: "E012",
+                    message: format!(
+                        "Esperado 'as' após o especificador em 'extern' (encontrado {:?}); interpolação não é permitida no especificador",
+                        as_tok.kind
+                    ),
+                    hint: Some(
+                        "Use uma string simples literal sem interpolação, ex.: extern './helper.mjs' as helper ( ... )."
+                            .to_string(),
+                    ),
+                    span: as_tok.span,
+                    line: as_tok.line,
+                    col: as_tok.col,
+                });
+            }
+            other => {
+                return Err(ParseError {
+                    code: "E012",
+                    message: format!(
+                        "Esperado 'as' após o especificador em 'extern' (encontrado {:?})",
+                        other
+                    ),
+                    hint: Some(
+                        "Sintaxe esperada: extern './helper.mjs' as helper ( ... ).".to_string(),
+                    ),
+                    span: as_tok.span,
+                    line: as_tok.line,
+                    col: as_tok.col,
+                });
+            }
+        }
+
+        self.skip_newlines();
+        let alias = match self.peek_kind().clone() {
+            TokenKind::Ident(name) => {
+                self.advance();
+                name
+            }
+            TokenKind::List => {
+                self.advance();
+                "list".to_string()
+            }
+            TokenKind::Map => {
+                self.advance();
+                "map".to_string()
+            }
+            TokenKind::Text => {
+                self.advance();
+                "text".to_string()
+            }
+            _ => self.expect_ident("Esperado alias após 'as' em 'extern'")?,
+        };
+        self.skip_newlines();
+        self.expect(&TokenKind::LParen, "Esperado '(' abrindo bloco 'extern'")?;
+        self.skip_newlines();
+
+        let mut items = Vec::new();
+        while !self.check(&TokenKind::RParen) && !self.is_eof() {
+            let fn_start = self.peek().span.start;
+            let is_async = self.match_kind(&TokenKind::Async);
+            if is_async {
+                self.skip_newlines();
+                self.expect(
+                    &TokenKind::Fn,
+                    "Esperado 'fn' após 'async' em bloco 'extern'",
+                )?;
+            } else {
+                self.expect(
+                    &TokenKind::Fn,
+                    "Esperado 'fn' ou 'async fn' em bloco 'extern'",
+                )?;
+            }
+            let name = self.expect_ident("Esperado nome da função em bloco 'extern'")?;
+            self.skip_newlines();
+            self.expect(
+                &TokenKind::LParen,
+                "Esperado '(' após nome da função em 'extern'",
+            )?;
+            self.skip_newlines();
+
+            let params = if !self.check(&TokenKind::RParen) {
+                self.parse_typed_params()?
+            } else {
+                Vec::new()
+            };
+            self.expect(
+                &TokenKind::RParen,
+                "Esperado ')' fechando parâmetros da função em 'extern'",
+            )?;
+
+            self.skip_newlines();
+            let return_type = if self.match_kind(&TokenKind::Arrow) {
+                self.skip_newlines();
+                Some(self.parse_var_type("Tipo de retorno inválido em 'extern'")?)
+            } else {
+                None
+            };
+            let fn_end = self.previous().span.end;
+            items.push(ExternFnDef {
+                is_async,
+                name,
+                params,
+                return_type,
+                span: Span {
+                    start: fn_start,
+                    end: fn_end,
+                },
+            });
+            self.skip_newlines();
+        }
+
+        let end = self
+            .expect(&TokenKind::RParen, "Esperado ')' fechando bloco 'extern'")?
+            .span
+            .end;
+        Ok(ExternDef {
+            specifier,
+            alias,
+            items,
+            span: Span { start, end },
+        })
     }
 
     // vars( num: \n v1, \n v2 ... )
@@ -547,6 +746,37 @@ impl Parser {
                     action,
                     args,
                     span: Span { start, end },
+                })
+            }
+
+            TokenKind::Extern => {
+                let t = self.peek();
+                Err(ParseError {
+                    code: "E012",
+                    message: "'extern' só pode ser declarado no nível superior".to_string(),
+                    hint: Some(
+                        "Mova o bloco 'extern' para fora de blocos, funções e estruturas de controle."
+                            .to_string(),
+                    ),
+                    span: t.span,
+                    line: t.line,
+                    col: t.col,
+                })
+            }
+
+            TokenKind::Async => {
+                let t = self.peek();
+                Err(ParseError {
+                    code: "E012",
+                    message: "'async' só pode ser usado em 'async fn' dentro de blocos 'extern'"
+                        .to_string(),
+                    hint: Some(
+                        "Declare funções assíncronas JS dentro de um bloco 'extern ... as ... ( async fn ... )'."
+                            .to_string(),
+                    ),
+                    span: t.span,
+                    line: t.line,
+                    col: t.col,
                 })
             }
 
@@ -1502,5 +1732,88 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::Return { span, .. }
         | Stmt::TryCatch { span, .. }
         | Stmt::Throw { span, .. } => *span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+
+    fn parse(src: &str) -> Result<Program, ParseError> {
+        let tokens = Lexer::new(src).tokenize().expect("lexer ok");
+        Parser::new(tokens).parse_program()
+    }
+
+    #[test]
+    fn parses_extern_block_with_sync_async_and_void_fns() {
+        let prog = parse(
+            "extern './helper.mjs' as helper (\n  fn clamp(num: val, num: min, num: max) -> num\n  async fn fetchLabel(text: id) -> text\n  fn logTag(text: tag)\n)\nextern 'node:crypto' as crypto (\n  fn randomUUID() -> text\n)\n",
+        )
+        .unwrap();
+        assert_eq!(prog.items.len(), 2);
+        match &prog.items[0] {
+            TopLevelItem::ExternBlock(ext) => {
+                assert_eq!(ext.specifier, "./helper.mjs");
+                assert_eq!(ext.alias, "helper");
+                assert_eq!(ext.items.len(), 3);
+                assert!(!ext.items[0].is_async);
+                assert_eq!(ext.items[0].name, "clamp");
+                assert_eq!(ext.items[0].params.len(), 3);
+                assert_eq!(ext.items[0].return_type, Some(VarType::Num));
+                assert!(ext.items[1].is_async);
+                assert_eq!(ext.items[1].name, "fetchLabel");
+                assert_eq!(ext.items[1].return_type, Some(VarType::Text));
+                assert!(!ext.items[2].is_async);
+                assert_eq!(ext.items[2].name, "logTag");
+                assert_eq!(ext.items[2].return_type, None);
+            }
+            other => panic!("esperado ExternBlock, obtido {:?}", other),
+        }
+        match &prog.items[1] {
+            TopLevelItem::ExternBlock(ext) => {
+                assert_eq!(ext.specifier, "node:crypto");
+                assert_eq!(ext.alias, "crypto");
+                assert_eq!(ext.items.len(), 1);
+                assert!(ext.items[0].params.is_empty());
+            }
+            other => panic!("esperado ExternBlock, obtido {:?}", other),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_extern_forms() {
+        // vazio
+        assert_eq!(parse("extern '' as h ()").unwrap_err().code, "E012");
+        assert_eq!(parse("extern '   ' as h ()").unwrap_err().code, "E012");
+        // interpolação no especificador
+        assert_eq!(parse("extern './' mod '.mjs' as h ()").unwrap_err().code, "E012");
+        assert_eq!(parse("extern './' 'h.mjs' as h ()").unwrap_err().code, "E012");
+        // dentro de bloco / fn / if / loop / try
+        assert_eq!(parse("main(\n  extern './h.mjs' as h ()\n)").unwrap_err().code, "E012");
+        assert_eq!(
+            parse("fn f() -> num (\n  extern './h.mjs' as h ()\n  return 1\n)")
+                .unwrap_err()
+                .code,
+            "E012"
+        );
+        assert_eq!(
+            parse("main(\n  if true then\n    extern './h.mjs' as h ()\n  end\n)")
+                .unwrap_err()
+                .code,
+            "E012"
+        );
+        assert_eq!(
+            parse("main(\n  while (true) (\n    extern './h.mjs' as h ()\n  )\n)")
+                .unwrap_err()
+                .code,
+            "E012"
+        );
+        assert_eq!(
+            parse("main(\n  try (\n    extern './h.mjs' as h ()\n  ) catch (e) ()\n)")
+                .unwrap_err()
+                .code,
+            "E012"
+        );
     }
 }

@@ -262,6 +262,7 @@ impl<'a> Loader<'a> {
         for item in program.items {
             match item {
                 TopLevelItem::Import { path, span } => imports.push((path, span)),
+                TopLevelItem::ExternBlock(ext) => own_items.push(TopLevelItem::ExternBlock(ext)),
                 TopLevelItem::Stmt(stmt) => {
                     if !is_entry {
                         let span = stmt_span(&stmt);

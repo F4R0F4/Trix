@@ -817,3 +817,164 @@ load:main()
 
     lsp.shutdown_and_exit();
 }
+
+#[test]
+fn extern_completion_hover_and_cross_file_definition() {
+    let dir = TempDir::new("extern_cross_file");
+    let bindings_src = "\
+extern './helper.mjs' as helper (
+  fn clamp(num: val, num: min, num: max) -> num
+  async fn fetchLabel(text: id) -> text
+  fn notify(text: msg)
+)
+";
+    let main_src = "\
+import './bindings.txr'
+
+vars(
+  num: clamped
+  text: label
+)
+
+main(
+  attribute:clamped = helper:clamp(150, 0, 100)
+  attribute:label = helper:fetchLabel('trix-17')
+  helper:notify('ok')
+)
+";
+    let (_, bindings_uri) = dir.write("bindings.txr", bindings_src);
+    let (_, main_uri) = dir.write("main.txr", main_src);
+
+    let mut lsp = LspHarness::spawn();
+    lsp.initialize(dir.path());
+    lsp.did_open(&main_uri, 1, main_src);
+
+    // 1. Hover on `helper:fetchLabel` (the function name).
+    let fetch_off = main_src.find("fetchLabel").unwrap();
+    let (line, ch) = utf16_pos(main_src, fetch_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": main_uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let hover_fn = resp["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_fn.contains("async fn fetchLabel(text: id) -> text"),
+        "expected async extern fn signature in hover, got: {hover_fn}"
+    );
+    assert!(
+        hover_fn.contains("extern './helper.mjs' as helper"),
+        "expected extern specifier/alias in hover, got: {hover_fn}"
+    );
+
+    // 2. Hover on `helper` alias before `:`.
+    let helper_off = main_src.find("helper:clamp").unwrap();
+    let (line, ch) = utf16_pos(main_src, helper_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": main_uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let hover_alias = resp["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_alias.contains("extern './helper.mjs' as helper"),
+        "expected extern module signature in alias hover, got: {hover_alias}"
+    );
+    assert!(
+        hover_alias.contains("fn clamp(num: val, num: min, num: max) -> num"),
+        "expected clamp signature in alias hover, got: {hover_alias}"
+    );
+
+    // 3. Go-to-definition on `helper:fetchLabel` -> jumps to bindings.txr line 2.
+    let (line, ch) = utf16_pos(main_src, fetch_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": main_uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let def_uri = resp["result"]["uri"].as_str().unwrap_or("");
+    let def_line = resp["result"]["range"]["start"]["line"].as_u64().unwrap_or(999);
+    assert_eq!(
+        def_uri,
+        bindings_uri.as_str(),
+        "expected cross-file goto-definition to bindings.txr, got: {resp}"
+    );
+    assert_eq!(
+        def_line, 2,
+        "expected fetchLabel definition on line 2 of bindings.txr, got: {resp}"
+    );
+
+    // 4. Go-to-definition on `helper` alias -> jumps to bindings.txr line 0.
+    let (line, ch) = utf16_pos(main_src, helper_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": main_uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let alias_def_uri = resp["result"]["uri"].as_str().unwrap_or("");
+    let alias_def_line = resp["result"]["range"]["start"]["line"].as_u64().unwrap_or(999);
+    assert_eq!(
+        alias_def_uri,
+        bindings_uri.as_str(),
+        "expected alias goto-definition to bindings.txr, got: {resp}"
+    );
+    assert_eq!(
+        alias_def_line, 0,
+        "expected helper alias definition on line 0 of bindings.txr, got: {resp}"
+    );
+
+    // 5. Completion after `helper:` (even mid-edit while incomplete).
+    let comp_src = "\
+import './bindings.txr'
+
+main(
+  helper:
+)
+";
+    lsp.did_change(&main_uri, 2, comp_src);
+    let comp_off = comp_src.find("helper:").unwrap() + "helper:".len();
+    let (line, ch) = utf16_pos(comp_src, comp_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": main_uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let items = resp["result"].as_array().expect("completion array");
+    let labels: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["clamp", "fetchLabel", "notify"],
+        "expected extern functions in declaration order, got: {labels:?}"
+    );
+    let fetch_item = items
+        .iter()
+        .find(|i| i["label"].as_str() == Some("fetchLabel"))
+        .unwrap();
+    assert_eq!(
+        fetch_item["detail"].as_str(),
+        Some("async fn fetchLabel(text: id) -> text")
+    );
+    let notify_item = items
+        .iter()
+        .find(|i| i["label"].as_str() == Some("notify"))
+        .unwrap();
+    assert_eq!(
+        notify_item["detail"].as_str(),
+        Some("fn notify(text: msg) -> void")
+    );
+
+    lsp.shutdown_and_exit();
+}

@@ -4,6 +4,27 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.7.0] - 2026-12-25
+
+### Adicionado
+- **Interoperabilidade Tipada JS/npm com `extern` (`src/lexer.rs`, `src/parser/*`, `src/semantic/*`, `src/codegen/javascript.rs`, `src/formatter.rs`, `SPEC.md`):**
+  - Novas palavras reservadas `extern` e `async` (**34 palavras reservadas**) com `as` contextual na declaração de topo `extern '<specifier>' as <alias> ( ... )`.
+  - Declaração de funções síncronas (`fn nome(tipo: p) -> T`), assíncronas (`async fn nome(...) -> T`) e `void` (retorno omitido, rejeitado em expressão com `E031`).
+  - Validação semântica completa: tipos de argumentos/retorno e rejeição de interpolação (`E031`), aridade ou função inexistente (`E037`), colisão de alias com stdlib/outro `extern` e função duplicada (`E030`), e pureza **`E034`** (`extern` proibido em `fn` pura e em `let`).
+  - Compartilhamento multi-arquivo via `import` com reescrita automática de especificadores relativos (`./`, `../`) do arquivo `.txr` de origem para o diretório do bundle `.mjs` gerado (`import * as _ext_<alias> from '...';`), emitindo `await` + checagem cooperativa de `AbortController` para `async fn`.
+  - Formatação determinística e idempotente de blocos `extern` em `trix fmt`.
+- **Source Maps v3 em Rust Puro (`src/codegen/sourcemap.rs`, `src/codegen/javascript.rs`, `src/main.rs`, `src/dev_server.rs`):**
+  - Codificador Source Map v3 **100% zero-dep** em Rust puro (Base64 VLQ, `version: 3`, `file`, `sources`, `sourcesContent`, `mappings`) integrado ao codegen via `GeneratedJs` / `CodegenOptions` / `generate_with_options`.
+  - `trix build`, `trix run` e `trix dev` geram `<saida>.mjs.map` e anexam `//# sourceMappingURL=...` por padrão; `trix run` ativa automaticamente `node --enable-source-maps` para stack traces apontando para o arquivo `.txr` e linha originais.
+  - Nova flag `--no-sourcemap` em `trix build`, `trix run` e `trix dev` para desativar a emissão de `.mjs.map` e `sourceMappingURL`.
+- **LSP `trix-lsp` e Extensão VS Code `1.7.0` (`crates/trix-lsp/`, `editors/vscode/`):**
+  - Suporte completo a `TopLevelItem::ExternBlock` em `trix-lsp`: `completion` após `<alias>:` (listando `fn` e `async fn` em ordem de declaração com assinaturas e snippets), `hover` sobre `<alias>` e `<alias>:<fn>`, e `go-to-definition` navegando até a declaração dentro do bloco `extern` (inclusive cross-file via `import`).
+  - Extensão VS Code `1.7.0`: grammar TextMate atualizada com `extern`, `async` e `as` contextual em `extern '...' as alias` (mantendo `capabilities.untrustedWorkspaces` e `trix.lspPath` intactos).
+- **Showcase, testes e documentação:**
+  - Novo showcase [`examples/interop_demo/`](./examples/interop_demo/) (`helper.mjs` + `app.txr`) exercitando `extern` síncrono (`clamp`) e assíncrono (`fetchLabel`).
+  - Nova suíte `tests/v17_extern_sourcemap_tests.rs` (8 testes cobrindo tipagem, colisões `E030`, pureza `E034`, `extern` cross-file, `fmt --check`, Source Map v3, `--no-sourcemap`, stack trace real com `node --enable-source-maps` apontando para `.txr:linha` e execução do `interop_demo`) + teste cross-file em `crates/trix-lsp/tests/lsp_integration_tests.rs` — total do workspace: **224/224 testes** (`trix`: 191, `trix-lsp`: 20, `trix-desktop`: 13) com `RUSTFLAGS="-D warnings"`.
+  - Versão alinhada para `1.7.0` em todas as crates do workspace (`trix`, `trix-lsp`, `trix-desktop`), extensão VS Code (`1.7.0`) e documentação (`SPEC.md`, `docs/REFERENCE.md`, `README.md`, `AI_CONTEXT.md`).
+
 ## [1.6.0] - 2026-12-25
 
 ### Adicionado
