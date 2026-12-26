@@ -12,7 +12,7 @@ repository = "https://github.com/F4R0F4/Trix"
 readme = "README.md"
 keywords = ["language", "compiler", "transpiler", "javascript", "trix"]
 categories = ["compilers", "command-line-utilities"]
-exclude = ["editors/**", "assets/**", "docs/**", "examples/**", ".github/**"]
+exclude = ["editors/**", "assets/**", "docs/**", "examples/**", ".github/**", "skills/**"]
 
 [lib]
 name = "trix"
