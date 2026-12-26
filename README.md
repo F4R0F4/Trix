@@ -80,7 +80,12 @@
 - [Node.js](https://nodejs.org/) (v18+ recomendado, ou [Bun](https://bun.sh/)) para executar os arquivos `.mjs` gerados
 
 ```bash
-# Compilar o workspace (trix + trix-lsp + trix-desktop) em modo release
+# Instalar direto do crates.io (instala o binário `trix` e os opcionais `trix-lsp` / `trix-desktop`)
+cargo install trix-lang
+cargo install trix-lsp
+cargo install trix-desktop
+
+# Ou compilar do código-fonte (workspace completo em modo release)
 cargo build --workspace --release
 
 # Executar toda a suíte de testes do workspace (com warnings como erro)
@@ -135,7 +140,7 @@ cargo run -- run examples/v03_demo.txr
 
 ## Extensão VS Code
 
-A extensão oficial está em [`editors/vscode/`](./editors/vscode/) com zero dependências npm e cliente LSP integrado. Consulte [`editors/vscode/README.md`](./editors/vscode/README.md) para instruções de instalação, configuração de `trix.executablePath` / `trix.lspPath` e empacotamento `.vsix`.
+A extensão oficial **`f4r0f4.trix-lang`** está disponível no [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) (`ext install f4r0f4.trix-lang`) e em [`editors/vscode/`](./editors/vscode/) com zero dependências npm e cliente LSP integrado. Consulte [`editors/vscode/README.md`](./editors/vscode/README.md) para instruções de instalação, configuração de `trix.executablePath` / `trix.lspPath` e empacotamento `.vsix`.
 
 ## Exemplo Rápido (`time:` / `http:` / `try` / `catch`)
 

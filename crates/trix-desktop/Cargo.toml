@@ -3,9 +3,14 @@ name = "trix-desktop"
 version = "1.7.0"
 edition = "2021"
 license = "MIT"
+description = "Lightweight native WebView desktop shell for the Trix programming language (.txr)."
+repository = "https://github.com/F4R0F4/Trix"
+readme = "../../README.md"
+keywords = ["trix", "desktop", "webview", "gui"]
+categories = ["gui", "command-line-utilities"]
 
 [dependencies]
-trix = { path = "../.." }
+trix = { package = "trix-lang", version = "1.7.0", path = "../.." }
 tao = "0.30"
 wry = "0.47"
 serde = { version = "1", features = ["derive"] }

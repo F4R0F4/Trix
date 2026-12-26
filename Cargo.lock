@@ -2363,19 +2363,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "trix"
-version = "1.7.0"
-
-[[package]]
 name = "trix-desktop"
 version = "1.7.0"
 dependencies = [
  "serde",
  "serde_json",
  "tao",
- "trix",
+ "trix-lang",
  "wry",
 ]
+
+[[package]]
+name = "trix-lang"
+version = "1.7.0"
 
 [[package]]
 name = "trix-lsp"
@@ -2385,7 +2385,7 @@ dependencies = [
  "lsp-types",
  "serde",
  "serde_json",
- "trix",
+ "trix-lang",
 ]
 
 [[package]]
