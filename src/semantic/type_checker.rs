@@ -3244,10 +3244,7 @@ fn check_convert_call(
                 ));
                 return None;
             }
-            let Some(expr) = expect_module_expr_arg(&args[0], "convert", action, span, errors)
-            else {
-                return None;
-            };
+            let expr = expect_module_expr_arg(&args[0], "convert", action, span, errors)?;
             if let Some(ty) = infer_expr(
                 expr,
                 None,
@@ -4694,10 +4691,8 @@ fn check_list_call(
                 errors.push(SemanticError::new("E037", span, format!("'list:len' espera 1 argumento, mas recebeu {}", args.len())));
                 return None;
             }
-            let Some(expr) = expect_list_expr_arg(&args[0], action, span, errors) else {
-                return None;
-            };
-            if let Some(ty) = infer_expr(
+            let expr = expect_list_expr_arg(&args[0], action, span, errors)?;
+            let ty = infer_expr(
                 expr,
                 None,
                 symbols,
@@ -4707,15 +4702,12 @@ fn check_list_call(
                 in_let,
                 json_parse_types,
                 errors,
-            ) {
-                if !matches!(ty, VarType::List(_)) {
-                    errors.push(SemanticError::new("E031", expr.span, format!(
-                            "'list:len' exige uma lista (list<T>), recebido {:?}",
-                            ty
-                        )));
-                    return None;
-                }
-            } else {
+            )?;
+            if !matches!(ty, VarType::List(_)) {
+                errors.push(SemanticError::new("E031", expr.span, format!(
+                        "'list:len' exige uma lista (list<T>), recebido {:?}",
+                        ty
+                    )));
                 return None;
             }
             Some(VarType::Num)

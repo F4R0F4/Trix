@@ -11,7 +11,15 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.8.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `--wasm`, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.8.2`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, `--wasm`, `extern`, Source Maps v3, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix package`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+
+## Destaques da v1.8.2
+
+- **Otimização de `%` e loops numéricos no acelerador `--wasm` (`crates/trix-wasm`):**
+  - *Fast-paths* seguros para `%` em comparações `a % b == 0` / `!= 0`, divisores constantes finitos (incluindo potências de 2), análise `u32_ranges` emitindo `i32.rem_u` nativo em loops `for` com limites inteiros provados e *constant folding* estritamente finito — mantendo **100% de paridade `Object.is` com JavaScript**.
+  - Em **primos ≤ `200.000`** (mesma assinatura da `v1.8.0`), `Trix --wasm` ficou **-17.4% mais rápido no Bun** (`36.15 ms` → **`29.85 ms`**, superando Trix JS e JS puro) e **-15.9% mais rápido no Node.js** (`65.50 ms` → **`55.11 ms`**), com `.wasm` **9.5% menor** (`412 B` → `373 B`).
+- **Qualidade de código 100% limpa no workspace:**
+  - `cargo clippy --workspace --all-targets -- -D warnings` e `RUSTFLAGS="-D warnings" cargo test --workspace` passando com **0 warnings** e **253/253 testes** (`trix-lang`: 194, `trix-lsp`: 20, `trix-desktop`: 22, `trix-wasm`: 17).
 
 ## Destaques da v1.8.0
 
@@ -275,32 +283,29 @@ trix run examples/task_manager/main.txr
 
 ## Performance / Benchmarks
 
-Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 5 execuções na `v1.8.0`):
+Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 5 execuções na `v1.8.2`):
 
-- **Acelerador WebAssembly (`--wasm`):** no raytracer 3D **`ray3d` (`240 × 135 × 20` frames)**, `Trix --wasm` no Bun alcança **`28.45 ms` (`703.0 FPS`)** — **2.06×** sobre Trix JS, **2.30×** sobre JS puro no Bun, **2.06×** sobre LuaJIT e à frente de **Go (`29.09 ms`)**, com `.wasm` de apenas **2.61 KB** e build em **2.04 ms**.
-- **Zero overhead sobre JS puro (e mais rápida com codegen otimizado):** chamadas diretas `Math.*`, *constant folding* e tree-shaking do runtime (`v1.3.0`–`v1.8.0`).
-- **Build instantâneo:** **0.87–2.04 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
+- **Acelerador WebAssembly (`--wasm`):**
+  - Em **`ray3d` (`240 × 135 × 20` frames)**: `Trix --wasm` no Bun alcança **`31.42 ms` (`636.5 FPS`)** (**1.86×** sobre Trix JS, **1.92×** sobre JS puro) e no Node.js **`57.84 ms` (`345.8 FPS`)** (**1.30×** sobre Trix JS, **1.33×** sobre JS puro), com `.wasm` de **2.60 KB** e build em **1.99 ms**.
+  - Em **primos ≤ `200.000` (`v1.8.2`)**: **`29.85 ms`** no Bun (**-17.4%** vs `v1.8.0`, superando Trix JS e JS puro) e **`55.11 ms`** no Node.js (**-15.9%** vs `v1.8.0`).
+  - Em **`fib(38)`**: **`256.96 ms`** no Node.js (**1.21×** sobre JS puro) e **`206.02 ms`** no Bun.
+- **Zero overhead sobre JS puro (e mais rápida com codegen otimizado):** chamadas diretas `Math.*`, *constant folding* e tree-shaking do runtime (`v1.3.0`–`v1.8.2`).
+- **Build instantâneo:** **0.86–1.99 ms** pelo compilador Rust (vs `190 ms` GCC, `317 ms` `rustc`, `2990 ms` Go).
 
-| Alvo / Runtime | `ray3d` (ms) | `ray3d` FPS | `fib(38)` (ms) | Build (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| C (`gcc -O3`) | 17.06 | 1172.2 | — | — |
-| C++ (`g++ -O3`) | 21.36 | 936.4 | — | — |
-| Rust (`rustc -C opt-level=3`) | 27.47 | 728.1 | — | — |
-| **Trix (`--wasm`, Bun 1.4.5)** | **28.45** | **703.0** | **197.89** | **1.53–2.04** |
-| Go (`go build`) | 29.09 | 687.5 | — | — |
-| LuaJIT (`2.1`) | 58.52 | 341.8 | — | — |
-| Trix (JS opt, Bun 1.4.5) | 58.53 | 341.7 | 198.97 | 0.87–1.38 |
-| JS puro (Bun 1.4.5) | 65.39 | 305.9 | 207.81 | — |
-| **Trix (`--wasm`, Node.js v26.15.0)** | **66.06** | **302.8** | **260.69** | **1.53–2.04** |
-| Trix (JS opt, Node.js v26.15.0) | 80.25 | 249.2 | 323.87 | 0.87–1.38 |
-| JS puro (Node.js v26.15.0) | 86.20 | 232.0 | 327.79 | — |
-| Python 3 (`3.14.10`) | 945.01 | 21.2 | — | — |
+| Alvo / Runtime | `ray3d` (ms) | `ray3d` FPS | `primes` (ms) | `fib(38)` (ms) | Build (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **31.42** | **636.5** | **29.85** | **206.02** | **1.51–1.99** |
+| Trix (JS opt, Bun 1.4.5) | 58.48 | 342.0 | 30.49 | 209.29 | 0.86–1.36 |
+| JS puro (Bun 1.4.5) | 60.32 | 331.6 | 31.34 | 208.87 | — |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **57.84** | **345.8** | **55.11** | **256.96** | **1.51–1.99** |
+| Trix (JS opt, Node.js v26.15.0) | 75.26 | 265.7 | 51.71 | 311.53 | 0.86–1.36 |
+| JS puro (Node.js v26.15.0) | 76.67 | 260.9 | 52.97 | 310.31 | — |
 
-> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabelas completas (`fib(38)`, primos ≤ `200.000`, `ray3d`, tamanhos `.wasm`/`.mjs` e comparativo amplo com 13 alvos) em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
+> *Microbenchmarks de CPU em máquina local; não representam cargas de I/O ou uso real completo.* Tabelas completas (`fib(38)`, primos ≤ `200.000`, `ray3d`, tamanhos `.wasm`/`.mjs` e comparativo amplo com 13 alvos incluindo C, C++, Rust, Go, LuaJIT e Python) em **[docs/BENCHMARKS.md](./docs/BENCHMARKS.md)**.
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.8.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.8.2`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Benchmarks de velocidade:** [docs/BENCHMARKS.md](./docs/BENCHMARKS.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)

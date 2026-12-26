@@ -4,6 +4,25 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.8.2] - 2026-12-26
+
+### Otimizado
+- **Fast-paths seguros de `%` e loops numéricos no acelerador WebAssembly (`crates/trix-wasm/src/compiler.rs`, `encoder.rs`):**
+  - Comparações `(a % b) == 0` e `(a % b) != 0` eliminam o ramo de preservação do sinal de `-0` (`f64.copysign`) quando descartado pela igualdade IEEE 754 (`-0 == +0`).
+  - *Fast-paths* para divisores constantes finitos não-zero (incluindo multiplicação recíproca exata para potências de 2) e remoção do guard redundante `|b| == Infinity` quando o divisor é provado finito.
+  - Análise `u32_ranges` emitindo instrução nativa `i32.rem_u` quando dividendo e divisor são provados inteiros `u32` (ex.: laços `for` numéricos com limites constantes).
+  - *Constant folding* estritamente finito no compilador Wasm, preservando **100% de paridade `Object.is` com JavaScript** em `NaN`, `Infinity`, `-0`, negativos, decimais e `% 0`.
+  - **Impacto medido (`docs/BENCHMARKS.md`, mediana de 5 execuções, `i5-1335U`):** em **primos ≤ `200.000`** (mesma assinatura da `v1.8.0`), `Trix --wasm` caiu **-17.4% no Bun** (`36.15 ms` → **`29.85 ms`**, superando Trix JS `30.49 ms` e JS puro `31.34 ms`) e **-15.9% no Node.js** (`65.50 ms` → **`55.11 ms`**), reduzindo o `.wasm` em **-9.5%** (`412 B` → `373 B`); em **`ray3d`** (`240 × 135 × 20` frames), **`31.42 ms` (`636.5 FPS`)** no Bun (`1.92×` vs JS puro) e **`57.84 ms` (`345.8 FPS`)** no Node.js (`1.33×` vs JS puro); em **`fib(38)`**, **`256.96 ms`** no Node.js (`1.21×` vs JS puro).
+
+### Corrigido
+- **Limpeza completa de lints `clippy` no workspace (`src/parser/mod.rs`, `src/semantic/type_checker.rs`):**
+  - Corrigidos os 4 avisos restantes do `clippy` em `trix-lang` (`module_inception` e 3 `question_mark` em `check_convert_call`/`check_list_call`), alcançando **0 warnings** em `cargo clippy --workspace --all-targets -- -D warnings`.
+
+### Adicionado
+- **Testes e documentação (`v1.8.2`):**
+  - **4 novos testes em `crates/trix-wasm`** (2 unitários + 2 integração) validando paridade `Object.is` em todos os casos de borda de `%` e inspecionando a emissão de bytecode Wasm (`i32.rem_u`, fast-paths) — total do workspace: **253/253 testes** (`trix-lang`: 194, `trix-lsp`: 20, `trix-desktop`: 22, `trix-wasm`: 17) com `RUSTFLAGS="-D warnings"` e `cargo clippy --workspace --all-targets -- -D warnings` (`0 warnings`).
+  - Versão alinhada para `1.8.2` nas 4 crates do workspace (`trix-lang`, `trix-lsp`, `trix-desktop`, `trix-wasm`) e documentação sincronizada (`SPEC.md`, `docs/BENCHMARKS.md`, `docs/REFERENCE.md`, `README.md`, `CHANGELOG.md`).
+
 ## [1.8.0] - 2026-12-26
 
 ### Adicionado

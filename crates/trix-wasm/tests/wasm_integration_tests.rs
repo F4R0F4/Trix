@@ -982,3 +982,450 @@ fn t8_zero_eligible_functions_emits_no_wasm() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn read_uleb128(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let byte = bytes[*pos];
+        *pos += 1;
+        result |= ((byte & 0x7F) as u32) << shift;
+        if (byte & 0x80) == 0 {
+            return result;
+        }
+        shift += 7;
+    }
+}
+
+/// Extracts `(locals_and_body_bytes)` for each function in the Wasm Code section (id = 10).
+fn extract_wasm_code_bodies(wasm: &[u8]) -> Vec<Vec<u8>> {
+    assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");
+    let mut pos = 8;
+    while pos < wasm.len() {
+        let section_id = wasm[pos];
+        pos += 1;
+        let section_len = read_uleb128(wasm, &mut pos) as usize;
+        let end = pos + section_len;
+        if section_id == 10 {
+            let count = read_uleb128(wasm, &mut pos);
+            let mut bodies = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                let body_len = read_uleb128(wasm, &mut pos) as usize;
+                let body_end = pos + body_len;
+                // Skip local declarations vector so we only inspect instruction bytes
+                let local_groups = read_uleb128(wasm, &mut pos);
+                for _ in 0..local_groups {
+                    let _cnt = read_uleb128(wasm, &mut pos);
+                    pos += 1; // valtype
+                }
+                bodies.push(wasm[pos..body_end].to_vec());
+                pos = body_end;
+            }
+            return bodies;
+        }
+        pos = end;
+    }
+    panic!("Code section not found in Wasm binary");
+}
+
+/// Checks if `bytes` contains `opcode` at an instruction boundary (simple scan skipping f64 immediates).
+fn body_contains_opcode(body: &[u8], target: u8) -> bool {
+    let mut i = 0;
+    while i < body.len() {
+        let op = body[i];
+        i += 1;
+        if op == target {
+            return true;
+        }
+        match op {
+            // f64.const <8-byte immediate>
+            0x44 => i += 8,
+            // i32.const / local.get / local.set / local.tee / br / br_if / call <LEB128>
+            0x41 | 0x20 | 0x21 | 0x22 | 0x0C | 0x0D | 0x10 => {
+                let _ = read_uleb128(body, &mut i);
+            }
+            // block / loop / if <blocktype>
+            0x02..=0x04 => i += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[test]
+fn t9_v182_mod_fast_paths_and_safe_const_folding() {
+    let dir = temp_dir("v182_mod_opt");
+    let src = r#"
+fn modEqConst2(num: x) -> bool ( return x % 2 == 0 )
+fn modNeConst2(num: x) -> bool ( return x % 2 != 0 )
+fn modEqConst4(num: x) -> bool ( return x % 4 == 0 )
+fn modEqConst8(num: x) -> bool ( return x % 8 == 0 )
+fn modEqConst3(num: x) -> bool ( return x % 3 == 0 )
+fn modNeConst7(num: x) -> bool ( return x % 7 != 0 )
+fn modEqConstNeg2(num: x) -> bool ( return x % -2 == 0 )
+fn modNeConstNeg3(num: x) -> bool ( return x % -3 != 0 )
+fn modEqConstDec(num: x) -> bool ( return x % 2.5 == 0 )
+fn modNeConstDec(num: x) -> bool ( return x % 2.5 != 0 )
+fn symZeroMod(num: x) -> bool ( return 0 == x % 3 )
+fn symZeroModNe(num: x) -> bool ( return 0 != x % 3 )
+
+fn modEqDyn(num: a, num: b) -> bool ( return a % b == 0 )
+fn modNeDyn(num: a, num: b) -> bool ( return a % b != 0 )
+
+fn remConst2(num: x) -> num ( return x % 2 )
+fn remConstNeg2(num: x) -> num ( return x % -2 )
+fn remConstNeg3(num: x) -> num ( return x % -3 )
+fn remConst4(num: x) -> num ( return x % 4 )
+fn remConstDec(num: x) -> num ( return x % 2.5 )
+fn remDyn(num: a, num: b) -> num ( return a % b )
+
+fn countDiv3U32() -> num (
+  vars(num: c)
+  for (i in 0..1000) (
+    if i % 3 == 0 then
+      attribute:c = c + 1
+    end
+  )
+  return c
+)
+
+fn sumModU32() -> num (
+  vars(num: s)
+  for (i in 0..100) (
+    if i % 5 != 0 then
+      attribute:s = s + (i % 7)
+    end
+  )
+  return s
+)
+
+fn u32HighBounds() -> num (
+  vars(num: s)
+  for (i in 4294967290..4294967295) (
+    attribute:s = s + (i % 4294967291)
+  )
+  return s
+)
+
+fn u32MutatedInIf(bool: flag) -> num (
+  vars(num: x)
+  attribute:x = 10
+  if flag then
+    attribute:x = -1.5
+  end
+  return x % 2
+)
+
+fn u32MutatedInWhile(num: limit) -> num (
+  vars(num: x, k, acc)
+  attribute:x = 10
+  while (k < limit) (
+    attribute:acc = acc + (x % 3)
+    attribute:x = -2.5
+    attribute:k = k + 1
+  )
+  return acc
+)
+
+fn isPrimeFor(num: n) -> bool (
+  if n < 2 then return false end
+  if n % 2 == 0 then return n == 2 end
+  for (i in 3..n) (
+    if i * i > n then break end
+    if n % i == 0 then return false end
+  )
+  return true
+)
+
+fn isPrimeWhile(num: n) -> bool (
+  vars(num: i)
+  if n < 2 then return false end
+  if n % 2 == 0 then return n == 2 end
+  attribute:i = 3
+  while (i * i <= n) (
+    if n % i == 0 then return false end
+    attribute:i = i + 2
+  )
+  return true
+)
+
+fn foldInf() -> num ( return 1 / 0 )
+fn foldNegInf() -> num ( return -1 / 0 )
+fn foldNaN() -> num ( return 0 / 0 )
+fn foldModZero() -> num ( return 10 % 0 )
+fn foldNegZero() -> num ( return -0 )
+fn foldMulZero() -> num ( return -1 * 0 )
+fn foldNegModZero() -> num ( return -6 % 3 )
+fn foldOverflow() -> num (
+  return 100000000000000000000000000000000000000000000000000000000000000000000000000000000 * 100000000000000000000000000000000000000000000000000000000000000000000000000000000 * 100000000000000000000000000000000000000000000000000000000000000000000000000000000 * 100000000000000000000000000000000000000000000000000000000000000000000000000000000
+)
+fn foldValid() -> num ( return (2 + 3 * 4) + (10 % 3) + (-7 % 2) + --5 )
+
+fn checkConstModEdges() -> num (
+  vars(num: s)
+  if (-6 % 3) == 0 then attribute:s = s + 1 end
+  if (5.0 % 2.5) == 0 then attribute:s = s + 2 end
+  if (5.5 % 2.5) == 0 then attribute:s = s + 4 end
+  if (-0 % 2) == 0 then attribute:s = s + 8 end
+  if (10 % 0) == 0 then attribute:s = s + 16 end
+  if (0 / 0 % 2) == 0 then attribute:s = s + 32 end
+  if (0 / 0 % 2) != 0 then attribute:s = s + 64 end
+  if (1 / 0 % 2) == 0 then attribute:s = s + 128 end
+  if (0 % (1 / 0)) == 0 then attribute:s = s + 256 end
+  if (-0 % (-1 / 0)) == 0 then attribute:s = s + 512 end
+  return s
+)
+
+main(
+  console:printLine('u32=' (countDiv3U32()) ',' (sumModU32()) ',' (u32HighBounds()))
+  console:printLine('mut=' (u32MutatedInIf(true)) ',' (u32MutatedInIf(false)) ',' (u32MutatedInWhile(3)))
+  console:printLine('pf=' (isPrimeFor(2)) ',' (isPrimeFor(97)) ',' (isPrimeFor(99)) ',' (isPrimeFor(2.5)) ',' (isPrimeFor(-5)))
+  console:printLine('pw=' (isPrimeWhile(2)) ',' (isPrimeWhile(97)) ',' (isPrimeWhile(99)) ',' (isPrimeWhile(2.5)) ',' (isPrimeWhile(-5)))
+  console:printLine('fold=' (foldInf()) ',' (foldNegInf()) ',' (foldNaN()) ',' (foldModZero()) ',' (foldOverflow()) ',' (foldValid()))
+  console:printLine('edges=' (checkConstModEdges()))
+)
+load:main()
+"#;
+    fs::write(dir.join("main.txr"), src).unwrap();
+
+    let expected_fns = [
+        "modEqConst2",
+        "modNeConst2",
+        "modEqConst4",
+        "modEqConst8",
+        "modEqConst3",
+        "modNeConst7",
+        "modEqConstNeg2",
+        "modNeConstNeg3",
+        "modEqConstDec",
+        "modNeConstDec",
+        "symZeroMod",
+        "symZeroModNe",
+        "modEqDyn",
+        "modNeDyn",
+        "remConst2",
+        "remConstNeg2",
+        "remConstNeg3",
+        "remConst4",
+        "remConstDec",
+        "remDyn",
+        "countDiv3U32",
+        "sumModU32",
+        "u32HighBounds",
+        "u32MutatedInIf",
+        "u32MutatedInWhile",
+        "isPrimeFor",
+        "isPrimeWhile",
+        "foldInf",
+        "foldNegInf",
+        "foldNaN",
+        "foldModZero",
+        "foldNegZero",
+        "foldMulZero",
+        "foldNegModZero",
+        "foldOverflow",
+        "foldValid",
+        "checkConstModEdges",
+    ];
+    assert_parity(&dir, "main.txr", &expected_fns);
+
+    // Bit-exact Object.is parity matrix directly against Wasm exports in Node.js and Bun
+    let wasm_path = dir.join("out_wasm.wasm");
+    let check_script = format!(
+        r#"
+import('node:fs').then(fs => {{
+  const bytes = fs.readFileSync({});
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+  const e = inst.exports;
+  const checks = [
+    // Constant == 0 / != 0 (pow2, odd, negative, decimal, symmetric)
+    ['eq2(0)', Boolean(e.modEqConst2(0)), (0 % 2) === 0],
+    ['eq2(-0)', Boolean(e.modEqConst2(-0)), ((-0) % 2) === 0],
+    ['eq2(4)', Boolean(e.modEqConst2(4)), (4 % 2) === 0],
+    ['eq2(5)', Boolean(e.modEqConst2(5)), (5 % 2) === 0],
+    ['eq2(NaN)', Boolean(e.modEqConst2(NaN)), (NaN % 2) === 0],
+    ['ne2(NaN)', Boolean(e.modNeConst2(NaN)), (NaN % 2) !== 0],
+    ['eq2(Inf)', Boolean(e.modEqConst2(Infinity)), (Infinity % 2) === 0],
+    ['ne2(Inf)', Boolean(e.modNeConst2(Infinity)), (Infinity % 2) !== 0],
+    ['eq2(-Inf)', Boolean(e.modEqConst2(-Infinity)), ((-Infinity) % 2) === 0],
+    ['eq4(8)', Boolean(e.modEqConst4(8)), (8 % 4) === 0],
+    ['eq4(-8)', Boolean(e.modEqConst4(-8)), ((-8) % 4) === 0],
+    ['eq4(6)', Boolean(e.modEqConst4(6)), (6 % 4) === 0],
+    ['eq8(-16)', Boolean(e.modEqConst8(-16)), ((-16) % 8) === 0],
+    ['eq3(-6)', Boolean(e.modEqConst3(-6)), ((-6) % 3) === 0],
+    ['ne7(14)', Boolean(e.modNeConst7(14)), (14 % 7) !== 0],
+    ['ne7(15)', Boolean(e.modNeConst7(15)), (15 % 7) !== 0],
+    ['eqNeg2(-4)', Boolean(e.modEqConstNeg2(-4)), ((-4) % -2) === 0],
+    ['eqNeg2(-0)', Boolean(e.modEqConstNeg2(-0)), ((-0) % -2) === 0],
+    ['neNeg3(-6)', Boolean(e.modNeConstNeg3(-6)), ((-6) % -3) !== 0],
+    ['neNeg3(5)', Boolean(e.modNeConstNeg3(5)), (5 % -3) !== 0],
+    ['eqDec(5.0)', Boolean(e.modEqConstDec(5.0)), (5.0 % 2.5) === 0],
+    ['eqDec(5.5)', Boolean(e.modEqConstDec(5.5)), (5.5 % 2.5) === 0],
+    ['neDec(5.0)', Boolean(e.modNeConstDec(5.0)), (5.0 % 2.5) !== 0],
+    ['neDec(5.5)', Boolean(e.modNeConstDec(5.5)), (5.5 % 2.5) !== 0],
+    ['symEq(-6)', Boolean(e.symZeroMod(-6)), 0 === ((-6) % 3)],
+    ['symNe(NaN)', Boolean(e.symZeroModNe(NaN)), 0 !== (NaN % 3)],
+
+    // Dynamic == 0 / != 0 edge cases
+    ['dynEq(0,Inf)', Boolean(e.modEqDyn(0, Infinity)), (0 % Infinity) === 0],
+    ['dynNe(0,Inf)', Boolean(e.modNeDyn(0, Infinity)), (0 % Infinity) !== 0],
+    ['dynEq(-0,-Inf)', Boolean(e.modEqDyn(-0, -Infinity)), ((-0) % (-Infinity)) === 0],
+    ['dynNe(-0,-Inf)', Boolean(e.modNeDyn(-0, -Infinity)), ((-0) % (-Infinity)) !== 0],
+    ['dynEq(-0,2)', Boolean(e.modEqDyn(-0, 2)), ((-0) % 2) === 0],
+    ['dynEq(Inf,2)', Boolean(e.modEqDyn(Infinity, 2)), (Infinity % 2) === 0],
+    ['dynNe(Inf,2)', Boolean(e.modNeDyn(Infinity, 2)), (Infinity % 2) !== 0],
+    ['dynEq(10,0)', Boolean(e.modEqDyn(10, 0)), (10 % 0) === 0],
+    ['dynNe(10,0)', Boolean(e.modNeDyn(10, 0)), (10 % 0) !== 0],
+    ['dynEq(0,0)', Boolean(e.modEqDyn(0, 0)), (0 % 0) === 0],
+    ['dynEq(NaN,2)', Boolean(e.modEqDyn(NaN, 2)), (NaN % 2) === 0],
+    ['dynNe(NaN,2)', Boolean(e.modNeDyn(NaN, 2)), (NaN % 2) !== 0],
+    ['dynEq(5.5,2.5)', Boolean(e.modEqDyn(5.5, 2.5)), (5.5 % 2.5) === 0],
+    ['dynEq(5.0,2.5)', Boolean(e.modEqDyn(5.0, 2.5)), (5.0 % 2.5) === 0],
+    ['dynEq(-6,3)', Boolean(e.modEqDyn(-6, 3)), ((-6) % 3) === 0],
+
+    // Value remainder preserving -0 bit-exactly via Object.is
+    ['remC2(-0)', e.remConst2(-0), (-0) % 2],
+    ['remC2(-4)', e.remConst2(-4), (-4) % 2],
+    ['remCNeg2(-0)', e.remConstNeg2(-0), (-0) % (-2)],
+    ['remCNeg3(-6)', e.remConstNeg3(-6), (-6) % (-3)],
+    ['remC4(-8)', e.remConst4(-8), (-8) % 4],
+    ['remCDec(-5.0)', e.remConstDec(-5.0), (-5.0) % 2.5],
+    ['remCDec(5.5)', e.remConstDec(5.5), 5.5 % 2.5],
+    ['remDyn(-0,-Inf)', e.remDyn(-0, -Infinity), (-0) % (-Infinity)],
+    ['remDyn(-6,3)', e.remDyn(-6, 3), (-6) % 3],
+    ['remDyn(10,0)', e.remDyn(10, 0), 10 % 0],
+    ['remDyn(Inf,3)', e.remDyn(Infinity, 3), Infinity % 3],
+
+    // isPrime edge cases (dynamic parameter must NOT trap on float/neg/NaN and must match JS!)
+    ['pf(2.5)', Boolean(e.isPrimeFor(2.5)), true],
+    ['pf(-5)', Boolean(e.isPrimeFor(-5)), false],
+    ['pf(NaN)', Boolean(e.isPrimeFor(NaN)), true],
+    ['pf(97)', Boolean(e.isPrimeFor(97)), true],
+    ['pf(99)', Boolean(e.isPrimeFor(99)), false],
+    ['pw(2.5)', Boolean(e.isPrimeWhile(2.5)), true],
+    ['pw(-5)', Boolean(e.isPrimeWhile(-5)), false],
+    ['pw(NaN)', Boolean(e.isPrimeWhile(NaN)), true],
+    ['pw(97)', Boolean(e.isPrimeWhile(97)), true],
+    ['pw(99)', Boolean(e.isPrimeWhile(99)), false],
+
+    // Safe constant folding preserving exact IEEE 754 bits
+    ['foldInf', e.foldInf(), 1 / 0],
+    ['foldNegInf', e.foldNegInf(), -1 / 0],
+    ['foldNaN', e.foldNaN(), 0 / 0],
+    ['foldModZero', e.foldModZero(), 10 % 0],
+    ['foldNegZero', e.foldNegZero(), -0],
+    ['foldMulZero', e.foldMulZero(), -1 * 0],
+    ['foldNegModZero', e.foldNegModZero(), -6 % 3],
+    ['foldOverflow', e.foldOverflow(), 1e308 * 10],
+    ['foldValid', e.foldValid(), (2 + 3 * 4) + (10 % 3) + (-7 % 2) + 5],
+    ['checkConstModEdges', e.checkConstModEdges(), 1 + 2 + 8 + 64 + 256 + 512],
+
+    // u32 loops & sound invalidation
+    ['countDiv3U32', e.countDiv3U32(), 334],
+    ['u32HighBounds', e.u32HighBounds(), 4294967290 + 0 + 1 + 2 + 3],
+    ['u32MutatedInIf(true)', e.u32MutatedInIf(1), (-1.5) % 2],
+    ['u32MutatedInIf(false)', e.u32MutatedInIf(0), 10 % 2],
+    ['u32MutatedInWhile', e.u32MutatedInWhile(3), (10 % 3) + ((-2.5) % 3) * 2],
+  ];
+  let failed = 0;
+  for (const [name, got, want] of checks) {{
+    if (!Object.is(got, want)) {{
+      console.error(`FAIL ${{name}}: got=${{Object.is(got,-0)?'-0':got}} want=${{Object.is(want,-0)?'-0':want}}`);
+      failed++;
+    }}
+  }}
+  if (failed > 0) process.exit(1);
+  console.log('ALL_V182_EXACT=' + checks.length);
+}});
+"#,
+        serde_json_quote(&wasm_path.to_string_lossy())
+    );
+    for rt in ["node", "bun"] {
+        let out = run_eval(rt, &check_script);
+        assert!(out.contains("ALL_V182_EXACT="), "{rt}: {out}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t10_v182_wasm_bytecode_emits_expected_fast_paths() {
+    let dir = temp_dir("v182_bytecode");
+    let src = r#"
+fn u32Loop(num: dummy) -> num (
+  vars(num: c)
+  for (i in 0..1000) (
+    if i % 3 == 0 then
+      attribute:c = c + 1
+    end
+  )
+  return c + dummy
+)
+
+fn modParam(num: n, num: d) -> bool (
+  return n % d == 0
+)
+
+fn modConstPow2(num: n) -> bool (
+  return n % 4 == 0
+)
+
+fn modDynamicPrime(num: n) -> bool (
+  if n < 2 then return false end
+  if n % 2 == 0 then return n == 2 end
+  for (i in 3..n) (
+    if i * i > n then break end
+    if n % i == 0 then return false end
+  )
+  return true
+)
+
+main(
+  console:printLine((u32Loop(0)) ',' (modParam(10, 5)) ',' (modConstPow2(8)) ',' (modDynamicPrime(97)))
+)
+load:main()
+"#;
+    fs::write(dir.join("main.txr"), src).unwrap();
+    let (_, _, _, artifact) = compile_both(&dir, "main.txr", Target::Node, false);
+    let art = artifact.expect("expected WasmArtifact");
+    let bodies = extract_wasm_code_bodies(&art.bytes);
+    assert_eq!(bodies.len(), 4, "expected 4 Wasm function bodies");
+
+    // Source order matches module function index order:
+    // 0: u32Loop, 1: modParam, 2: modConstPow2, 3: modDynamicPrime
+    const I32_REM_U: u8 = 0x70;
+    const F64_DIV: u8 = 0xA3;
+    const F64_COPYSIGN: u8 = 0xA6;
+
+    assert!(
+        body_contains_opcode(&bodies[0], I32_REM_U),
+        "u32Loop must emit i32.rem_u (0x70)"
+    );
+    assert!(
+        !body_contains_opcode(&bodies[1], I32_REM_U),
+        "modParam must NOT emit i32.rem_u (0x70) for dynamic params"
+    );
+    assert!(
+        !body_contains_opcode(&bodies[1], F64_COPYSIGN),
+        "modParam (== 0) must NOT emit f64.copysign (0xA6)"
+    );
+    assert!(
+        !body_contains_opcode(&bodies[2], F64_COPYSIGN),
+        "modConstPow2 (== 0) must NOT emit f64.copysign (0xA6)"
+    );
+    assert!(
+        !body_contains_opcode(&bodies[2], F64_DIV),
+        "modConstPow2 (% 4 == 0) must use reciprocal mul instead of f64.div (0xA3)"
+    );
+    let recip_bits = (0.25_f64).to_le_bytes();
+    assert!(
+        bodies[2].windows(8).any(|w| w == recip_bits),
+        "modConstPow2 (% 4 == 0) must embed exact reciprocal 0.25"
+    );
+    assert!(
+        !body_contains_opcode(&bodies[3], I32_REM_U),
+        "modDynamicPrime must NOT emit i32.rem_u (0x70) when n is a parameter"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -35,6 +35,7 @@ pub mod op {
     pub const I32_EQZ: u8 = 0x45;
     pub const I32_EQ: u8 = 0x46;
     pub const I32_NE: u8 = 0x47;
+    pub const I32_REM_U: u8 = 0x70;
 
     pub const F64_EQ: u8 = 0x61;
     pub const F64_NE: u8 = 0x62;
@@ -56,6 +57,9 @@ pub mod op {
     pub const F64_MIN: u8 = 0xA4;
     pub const F64_MAX: u8 = 0xA5;
     pub const F64_COPYSIGN: u8 = 0xA6;
+
+    pub const I32_TRUNC_F64_U: u8 = 0xAB;
+    pub const F64_CONVERT_I32_U: u8 = 0xB8;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

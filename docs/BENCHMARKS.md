@@ -1,13 +1,80 @@
-# Benchmarks da Trix (`v1.8.0`)
+# Benchmarks da Trix (`v1.8.2`)
 
-Comparativo de desempenho de CPU medindo a **Trix (`v1.8.0` — modo JS otimizado e acelerador WebAssembly `--wasm`)** em dois runtimes (**Bun** e **Node.js**) contra linguagens/runtimes populares executados localmente na mesma máquina.
+Comparativo de desempenho de CPU medindo a **Trix (`v1.8.2` — modo JS otimizado e acelerador WebAssembly `--wasm`)** em dois runtimes (**Bun** e **Node.js**) contra linguagens/runtimes populares executados localmente na mesma máquina.
 
 > [!NOTE]
 > Estes resultados representam **microbenchmarks sintéticos de CPU** (recursão, laços aritméticos e raytracing 3D em ponto flutuante) em uma máquina local. O desempenho real varia conforme o tipo de carga (I/O, memória, strings, concorrência), versão do runtime e hardware.
 
 ---
 
-## v1.8.0 — Acelerador WebAssembly (`--wasm`)
+## v1.8.2 — Otimização de `%` e loops numéricos no `--wasm`
+
+A **`v1.8.2`** introduz otimizações direcionadas no emissor WebAssembly (`crates/trix-wasm/src/compiler.rs`), preservando **100% de paridade `Object.is` com JavaScript** (`NaN`, `Infinity`, `-0`, negativos, decimais e `% 0`):
+
+1. **Fast-paths seguros para `%` (resto):**
+   - `a % b == 0` / `a % b != 0`: elimina o ramo de preservação do sinal de `-0` (`f64.copysign`) quando o resultado é consumido apenas por comparação de igualdade IEEE 754 (`-0 == +0`).
+   - Divisores constantes finitos não-zero (incluindo multiplicação recíproca exata para potências de 2) e ausência do guard `|b| == Infinity` quando o divisor é provado finito.
+   - **Análise `u32_ranges` (`i32.rem_u`):** quando dividendo e divisor são provados inteiros `u32` (ex.: variáveis de `for` numérico com limites constantes), o emissor gera `i32.rem_u` nativo diretamente em WebAssembly.
+   - **Constant folding estritamente finito** no compilador Wasm.
+
+### Metodologia (`v1.8.2`)
+
+- **Máquina:** `13th Gen Intel(R) Core(TM) i5-1335U`, Linux `x86_64` (Arch Linux)
+- **Runtimes:** `Bun 1.4.5`, `Node.js v26.15.0`
+- **Regras:** **mediana de 5 execuções**, usando **exatamente os mesmos arquivos `.txr`/`.mjs` da `v1.8.0`** (incluindo a mesma assinatura `isPrime(num: n)` + `countPrimes` + `sumPrimes` em `primes.txr`), validando saída exata em 100% das execuções:
+  1. **`fib(38)`** → `39088169`
+  2. **Primos ≤ `200.000`** (`isPrime` + `countPrimes` + `sumPrimes`, mesma assinatura da `v1.8.0`) → `17984 1709600813`
+  3. **`ray3d.txr`** (`240 × 135 × 20` frames) → `92454615`
+
+### Benchmark 1 — `fib(38)` (recursão escalar, `v1.8.2`)
+
+| Alvo / Runtime | Mediana (ms) | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **206.02** | **1.02×** | **1.01×** |
+| JS puro (Bun 1.4.5) | 208.87 | — | 1.00× |
+| Trix (JS opt, Bun 1.4.5) | 209.29 | 1.00× | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **256.96** | **1.21×** | **1.21×** |
+| JS puro (Node.js v26.15.0) | 310.31 | — | 1.00× |
+| Trix (JS opt, Node.js v26.15.0) | 311.53 | 1.00× | 1.00× |
+
+### Benchmark 2 — Primos ≤ `200.000` (laços com `%`, mesma assinatura da `v1.8.0`)
+
+| Alvo / Runtime | `v1.8.2` (ms) | `v1.8.0` (ms) | Delta vs `v1.8.0` | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **29.85** | 36.15 | **-17.4% (1.21×)** | **1.02×** | **1.05×** |
+| Trix (JS opt, Bun 1.4.5) | 30.49 | 32.20 | -5.3% | 1.00× | 1.03× |
+| JS puro (Bun 1.4.5) | 31.34 | 30.78 | +1.8% | — | 1.00× |
+| Trix (JS opt, Node.js v26.15.0) | 51.71 | 50.86 | +1.7% | 1.00× | 1.02× |
+| JS puro (Node.js v26.15.0) | 52.97 | 55.78 | -5.0% | — | 1.00× |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **55.11** | 65.50 | **-15.9% (1.19×)** | **0.94×** | **0.96×** |
+
+- **Destaque da `v1.8.2`:** na `v1.8.0`, `Trix --wasm` ficava atrás do JS em `primes` (`36.15 ms` Bun / `65.50 ms` Node) devido ao custo completo de `%` IEEE 754 em cada iteração. Com os fast-paths da `v1.8.2`, **`Trix --wasm` caiu `-17.4%` no Bun (`29.85 ms`, agora mais rápido que Trix JS e JS puro!) e `-15.9%` no Node.js (`55.11 ms`, encostando no JS puro mesmo com o custo fixo de instanciação Wasm)** — além de reduzir o binário `.wasm` de `412 B` para **`373 B` (`-9.5%`)**.
+
+### Benchmark 3 — `ray3d` (`240 × 135 × 20` frames, `v1.8.2`)
+
+| Alvo / Runtime | Mediana (ms) | FPS | Speedup vs Trix JS | Speedup vs JS puro |
+| --- | ---: | ---: | ---: | ---: |
+| **Trix (`--wasm`, Bun 1.4.5)** | **31.42** | **636.5** | **1.86×** | **1.92×** |
+| **Trix (`--wasm`, Node.js v26.15.0)** | **57.84** | **345.8** | **1.30×** | **1.33×** |
+| Trix (JS opt, Bun 1.4.5) | 58.48 | 342.0 | 1.00× | 1.03× |
+| JS puro (Bun 1.4.5) | 60.32 | 331.6 | — | 1.00× |
+| Trix (JS opt, Node.js v26.15.0) | 75.26 | 265.7 | 1.00× | 1.02× |
+| JS puro (Node.js v26.15.0) | 76.67 | 260.9 | — | 1.00× |
+
+### Tempo de Build e Tamanho dos Artefatos (`v1.8.2`, `--no-sourcemap`, mediana de 5 builds)
+
+| Benchmark | Modo | Build (ms) | `.mjs` | `.wasm` | Total |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `fib(38)` | JS opt | 0.86 | 742 B | — | 742 B |
+| `fib(38)` | **`--wasm`** | **1.51** | **899 B** | **84 B** | **983 B** |
+| `primes` | JS opt | 0.90 | 1700 B | — | 1.66 KB |
+| `primes` | **`--wasm`** | **1.54** | **1556 B** | **373 B (-9.5%)** | **1.88 KB** |
+| `ray3d` | JS opt | 1.36 | 11288 B (11.02 KB) | — | 11.02 KB |
+| `ray3d` | **`--wasm`** | **1.99** | **4578 B (4.47 KB)** | **2667 B (2.60 KB)** | **7.08 KB (-36%)** |
+
+---
+
+## Histórico — v1.8.0 — Acelerador WebAssembly (`--wasm`)
 
 A partir da **`v1.8.0`**, a Trix introduz:
 1. **Otimizações no codegen JS padrão (`src/codegen/javascript.rs`):** chamadas `math:*` simples emitidas diretamente como `Math.floor`/`Math.sqrt`/`Math.abs`/`Math.min`/`Math.max`/etc. (sem wrapper `_math`) e *constant folding* de expressões aritméticas literais.

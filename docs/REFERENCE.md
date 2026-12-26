@@ -1,6 +1,6 @@
-# Trix `v1.8.0` — Referência Rápida da Linguagem
+# Trix `v1.8.2` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.8.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.8.2` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -323,11 +323,12 @@ try (
 
 **Regras do `trix fmt`:** valida sintaxe via `Lexer` + `Parser` antes de formatar; indentação de **2 espaços** (parênteses, `if`/`else if`/`else`/`end`, `) catch (err) (`, `greet(...)(`); preserva comentários `<>` e strings `'...'`; normaliza `\r\n` → `\n` e espaços extras; máx. 1 linha em branco consecutiva; `\n` final; idempotente (`fmt(fmt(s)) == fmt(s)`).
 
-### Arquitetura Workspace, Acelerador WebAssembly (`trix-wasm`), LSP, Desktop e Empacotamento (`v1.4.0`–`v1.8.0`)
+### Arquitetura Workspace, Acelerador WebAssembly (`trix-wasm`), LSP, Desktop e Empacotamento (`v1.4.0`–`v1.8.2`)
 
-- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop", "crates/trix-wasm"]`. O compilador `trix` na raiz e o acelerador `crates/trix-wasm` permanecem **100% livres de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`).
-- **Acelerador WebAssembly v1 Opt-in (`--wasm` / `crates/trix-wasm`, `v1.8.0`):**
+- **Cargo Workspace (raiz zero-dep):** o repositório usa `[workspace] members = [".", "crates/trix-lsp", "crates/trix-desktop", "crates/trix-wasm"]`. O compilador `trix` na raiz e o acelerador `crates/trix-wasm` permanecem **100% livres de dependências externas**, enquanto `crates/trix-lsp` concentra as dependências LSP (`lsp-server`, `lsp-types`, `serde`, `serde_json`) e `crates/trix-desktop` concentra a casca WebView (`tao`, `wry`, `serde`, `serde_json`). Todo o workspace compila com **0 warnings** em `cargo clippy --workspace --all-targets -- -D warnings` (`v1.8.2`).
+- **Acelerador WebAssembly v1 Opt-in (`--wasm` / `crates/trix-wasm`, `v1.8.0`–`v1.8.2`):**
   - Compilador WebAssembly v1 em Rust puro (zero deps) que analisa funções puras `fn` da AST e compila automaticamente todas as funções 100% escalares (`num`/`bool`, incluindo aritmética, `%` com preservação de `-0`, `if`/`else`, `while`, `for` numérico, `break`/`continue`, recursão e `math:*` escalares) para `<saida>.wasm`, preservando fallback transparente para JS nas demais funções (`text`, `list`, `map`, `struct`, `try`/`throw`).
+  - **Otimizações `v1.8.2`:** *fast-paths* seguros para `%` (`a % b == 0` / `!= 0`, divisores constantes finitos incluindo potências de 2), análise `u32_ranges` emitindo `i32.rem_u` nativo em laços `for` numéricos com limites inteiros provados e *constant folding* estritamente finito — mantendo 100% de paridade `Object.is` com JavaScript (`NaN`, `Infinity`, `-0`, negativos, decimais e `% 0`).
   - O `.mjs` gerado instancia o módulo `.wasm` uma única vez no topo (`node:fs` em `--target=node`, `fetch(new URL(..., import.meta.url))` em `--target=web`) e delega cada função acelerada diretamente para `_wasm.<fn>`.
   - Disponível em `trix build --wasm`, `trix run --wasm`, `trix dev --wasm` (servindo `.wasm` com `Content-Type: application/wasm`), `trix desktop --wasm` e `trix package --wasm` (incluindo `.wasm` em `resources/dist/`).
 - **Otimizações no Codegen JS Padrão (`v1.8.0`):**

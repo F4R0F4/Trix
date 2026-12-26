@@ -315,6 +315,116 @@ struct LoopTargets {
     continue_depth: u32,
 }
 
+fn is_neg_zero(x: f64) -> bool {
+    x == 0.0 && x.is_sign_negative()
+}
+
+fn is_foldable_num(x: f64) -> bool {
+    x.is_finite() && !is_neg_zero(x)
+}
+
+/// Safely folds constant numeric expressions only when every evaluated operand
+/// and the final result are finite and not `-0.0`.
+fn eval_const_num(expr: &Expr) -> Option<f64> {
+    let val = match &expr.kind {
+        ExprKind::Number(n) => *n,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => -eval_const_num(inner)?,
+        ExprKind::Binary { left, op, right } => {
+            let l = eval_const_num(left)?;
+            let r = eval_const_num(right)?;
+            match op {
+                BinOp::Add => l + r,
+                BinOp::Sub => l - r,
+                BinOp::Mul => l * r,
+                BinOp::Div => l / r,
+                BinOp::Mod => l % r,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    if is_foldable_num(val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn is_const_zero(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Number(n) => *n == 0.0,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => is_const_zero(inner),
+        _ => eval_const_num(expr) == Some(0.0),
+    }
+}
+
+/// Returns `Some(1.0 / b)` when `b` is a finite non-zero exact power of 2 in
+/// `[1e-300, 1e300]` whose reciprocal is normal and exact in IEEE 754 `f64`.
+fn exact_pow2_reciprocal(b: f64) -> Option<f64> {
+    let abs_b = b.abs();
+    if b.is_finite()
+        && b != 0.0
+        && (1e-300..=1e300).contains(&abs_b)
+        && abs_b.is_normal()
+        && abs_b.log2().fract() == 0.0
+        && (abs_b.to_bits() & 0x000F_FFFF_FFFF_FFFF) == 0
+    {
+        let recip = 1.0 / b;
+        if recip.is_finite() && recip.is_normal() && recip * b == 1.0 {
+            return Some(recip);
+        }
+    }
+    None
+}
+
+fn as_exact_u32(n: f64) -> Option<u32> {
+    if n.is_finite() && n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64 {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
+fn collect_assigned_vars(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::LocalVars { decls, .. } => {
+                for decl in decls {
+                    for name in &decl.names {
+                        out.insert(name.clone());
+                    }
+                }
+            }
+            Stmt::Attribute { target, .. } => {
+                out.insert(target.clone());
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_assigned_vars(then_body, out);
+                if let Some(eb) = else_body {
+                    collect_assigned_vars(eb, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                collect_assigned_vars(body, out);
+            }
+            Stmt::Pipe { steps, .. } => {
+                collect_assigned_vars(steps, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 struct FnCompiler<'a> {
     fn_indices: &'a HashMap<String, u32>,
     fn_returns: &'a HashMap<String, ValType>,
@@ -323,6 +433,8 @@ struct FnCompiler<'a> {
     param_count: u32,
     /// Active name -> (local_idx, val_type).
     locals: HashMap<String, (u32, ValType)>,
+    /// Statically proven inclusive `u32` ranges `[min, max]` for local variables.
+    u32_ranges: HashMap<String, (u32, u32)>,
     code: Vec<u8>,
     control_depth: u32,
     loop_stack: Vec<LoopTargets>,
@@ -347,11 +459,55 @@ impl<'a> FnCompiler<'a> {
             declared_locals: Vec::new(),
             param_count: func.params.len() as u32,
             locals,
+            u32_ranges: HashMap::new(),
             code: Vec::new(),
             control_depth: 0,
             loop_stack: Vec::new(),
             rem_scratch: None,
         }
+    }
+
+    fn infer_u32_range(&self, expr: &Expr) -> Option<(u32, u32)> {
+        if let Some(n) = eval_const_num(expr) {
+            return as_exact_u32(n).map(|u| (u, u));
+        }
+        match &expr.kind {
+            ExprKind::Ident(name) => self.u32_ranges.get(name).copied(),
+            ExprKind::Binary {
+                left,
+                op: BinOp::Mod,
+                right,
+            } => {
+                let (_, l_max) = self.infer_u32_range(left)?;
+                let (r_min, r_max) = self.infer_u32_range(right)?;
+                if r_min >= 1 {
+                    Some((0, (r_max - 1).min(l_max)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn can_use_u32_rem(&self, left: &Expr, right: &Expr) -> bool {
+        let Some(_) = self.infer_u32_range(left) else {
+            return false;
+        };
+        matches!(self.infer_u32_range(right), Some((r_min, _)) if r_min >= 1)
+    }
+
+    fn emit_u32_operand(&mut self, expr: &Expr) -> Result<(), String> {
+        if let Some(n) = eval_const_num(expr) {
+            if let Some(u) = as_exact_u32(n) {
+                self.code.push(op::I32_CONST);
+                encode_sleb128(u as i32, &mut self.code);
+                return Ok(());
+            }
+        }
+        self.emit_expr(expr)?;
+        self.code.push(op::I32_TRUNC_F64_U);
+        Ok(())
     }
 
     fn alloc_local(&mut self, vt: ValType) -> u32 {
@@ -409,6 +565,7 @@ impl<'a> FnCompiler<'a> {
                     for name in &decl.names {
                         let idx = self.alloc_local(vt);
                         self.locals.insert(name.clone(), (idx, vt));
+                        self.u32_ranges.remove(name);
                     }
                 }
                 Ok(())
@@ -419,6 +576,14 @@ impl<'a> FnCompiler<'a> {
                     .get(target)
                     .ok_or_else(|| format!("variável local '{target}' não encontrada"))?;
                 self.emit_expr(value)?;
+                match self.infer_u32_range(value) {
+                    Some(range) => {
+                        self.u32_ranges.insert(target.clone(), range);
+                    }
+                    None => {
+                        self.u32_ranges.remove(target);
+                    }
+                }
                 self.code.push(op::LOCAL_SET);
                 encode_uleb128(idx, &mut self.code);
                 Ok(())
@@ -436,21 +601,41 @@ impl<'a> FnCompiler<'a> {
                 ..
             } => {
                 self.emit_condition(condition)?;
+                let before_ranges = self.u32_ranges.clone();
+                let mut mutated = HashSet::new();
+                collect_assigned_vars(then_body, &mut mutated);
+                if let Some(eb) = else_body {
+                    collect_assigned_vars(eb, &mut mutated);
+                }
+
                 self.code.push(op::IF);
                 self.code.push(BLOCK_VOID);
                 self.control_depth += 1;
                 self.emit_stmts(then_body)?;
                 if let Some(eb) = else_body {
+                    self.u32_ranges = before_ranges.clone();
                     self.code.push(op::ELSE);
                     self.emit_stmts(eb)?;
                 }
                 self.code.push(op::END);
                 self.control_depth -= 1;
+
+                self.u32_ranges = before_ranges;
+                for name in mutated {
+                    self.u32_ranges.remove(&name);
+                }
                 Ok(())
             }
             Stmt::While {
                 condition, body, ..
             } => {
+                let mut mutated = HashSet::new();
+                collect_assigned_vars(body, &mut mutated);
+                for name in &mutated {
+                    self.u32_ranges.remove(name);
+                }
+                let head_ranges = self.u32_ranges.clone();
+
                 // block $exit
                 self.code.push(op::BLOCK);
                 self.code.push(BLOCK_VOID);
@@ -484,6 +669,8 @@ impl<'a> FnCompiler<'a> {
                 self.control_depth -= 1;
                 self.code.push(op::END);
                 self.control_depth -= 1;
+
+                self.u32_ranges = head_ranges;
                 Ok(())
             }
             Stmt::For {
@@ -504,6 +691,20 @@ impl<'a> FnCompiler<'a> {
                 self.emit_expr(end)?;
                 self.code.push(op::LOCAL_SET);
                 encode_uleb128(end_idx, &mut self.code);
+
+                let mut mutated = HashSet::new();
+                collect_assigned_vars(body, &mut mutated);
+                let var_u32_range = if !mutated.contains(var) {
+                    match (
+                        eval_const_num(start).and_then(as_exact_u32),
+                        eval_const_num(end).and_then(as_exact_u32),
+                    ) {
+                        (Some(s), Some(e)) if s < e => Some((s, e - 1)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
 
                 // block $exit
                 self.code.push(op::BLOCK);
@@ -533,6 +734,14 @@ impl<'a> FnCompiler<'a> {
                 self.control_depth += 1;
                 let continue_depth = self.control_depth;
 
+                for name in &mutated {
+                    self.u32_ranges.remove(name);
+                }
+                let saved_ranges = self.u32_ranges.clone();
+                let prev_var_range = match var_u32_range {
+                    Some(range) => self.u32_ranges.insert(var.clone(), range),
+                    None => self.u32_ranges.remove(var),
+                };
                 let prev = self.locals.insert(var.clone(), (var_idx, ValType::F64));
                 self.loop_stack.push(LoopTargets {
                     break_depth,
@@ -546,6 +755,15 @@ impl<'a> FnCompiler<'a> {
                     }
                     None => {
                         self.locals.remove(var);
+                    }
+                }
+                self.u32_ranges = saved_ranges;
+                match prev_var_range {
+                    Some(old) => {
+                        self.u32_ranges.insert(var.clone(), old);
+                    }
+                    None => {
+                        self.u32_ranges.remove(var);
                     }
                 }
 
@@ -683,6 +901,23 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn emit_expr(&mut self, expr: &Expr) -> Result<(), String> {
+        if matches!(
+            &expr.kind,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                ..
+            } | ExprKind::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                ..
+            }
+        ) {
+            if let Some(folded) = eval_const_num(expr) {
+                self.code.push(op::F64_CONST);
+                encode_f64(folded, &mut self.code);
+                return Ok(());
+            }
+        }
+
         match &expr.kind {
             ExprKind::Number(n) => {
                 self.code.push(op::F64_CONST);
@@ -753,9 +988,86 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::Binary {
                 left,
+                op: bin_op @ (BinOp::EqEq | BinOp::NotEq),
+                right,
+            } => {
+                // Fast-path for `(a % b) == 0` / `(a % b) != 0` (and symmetric `0 == (a % b)`).
+                let mod_pair = match (&left.kind, &right.kind) {
+                    (
+                        ExprKind::Binary {
+                            left: a,
+                            op: BinOp::Mod,
+                            right: b,
+                        },
+                        _,
+                    ) if is_const_zero(right) => Some((a.as_ref(), b.as_ref())),
+                    (
+                        _,
+                        ExprKind::Binary {
+                            left: a,
+                            op: BinOp::Mod,
+                            right: b,
+                        },
+                    ) if is_const_zero(left) => Some((a.as_ref(), b.as_ref())),
+                    _ => None,
+                };
+                if let Some((a, b)) = mod_pair {
+                    let is_eq = matches!(bin_op, BinOp::EqEq);
+                    // Fast-path 3: statically proven `u32` operands with `b >= 1`
+                    if self.can_use_u32_rem(a, b) {
+                        self.emit_u32_operand(a)?;
+                        self.emit_u32_operand(b)?;
+                        self.code.push(op::I32_REM_U);
+                        if is_eq {
+                            self.code.push(op::I32_EQZ);
+                        } else {
+                            self.code.push(op::I32_CONST);
+                            encode_sleb128(0, &mut self.code);
+                            self.code.push(op::I32_NE);
+                        }
+                        return Ok(());
+                    }
+                    // Fast-path 1: constant finite non-zero divisor `b`
+                    if let Some(b_val) = eval_const_num(b).filter(|v| v.is_finite() && *v != 0.0) {
+                        self.emit_mod_eq_zero_const(a, b_val, is_eq)?;
+                        return Ok(());
+                    }
+                    // Fast-path 2: dynamic divisor `b` (no copysign; |b|==Inf only when r!=0 && a==0)
+                    self.emit_mod_eq_zero_dynamic(a, b, is_eq)?;
+                    return Ok(());
+                }
+
+                let lhs_ty = self.infer_expr_type(left);
+                self.emit_expr(left)?;
+                self.emit_expr(right)?;
+                let opcode = match (lhs_ty, bin_op) {
+                    (ValType::I32, BinOp::EqEq) => op::I32_EQ,
+                    (ValType::I32, BinOp::NotEq) => op::I32_NE,
+                    (_, BinOp::EqEq) => op::F64_EQ,
+                    (_, BinOp::NotEq) => op::F64_NE,
+                    _ => unreachable!(),
+                };
+                self.code.push(opcode);
+                Ok(())
+            }
+            ExprKind::Binary {
+                left,
                 op: BinOp::Mod,
                 right,
             } => {
+                // Fast-path 3: statically proven `u32` operands with `b >= 1`
+                if self.can_use_u32_rem(left, right) {
+                    self.emit_u32_operand(left)?;
+                    self.emit_u32_operand(right)?;
+                    self.code.push(op::I32_REM_U);
+                    self.code.push(op::F64_CONVERT_I32_U);
+                    return Ok(());
+                }
+                // Fast-path 4: constant finite non-zero divisor `b` (preserves `-0` via copysign)
+                if let Some(b_val) = eval_const_num(right).filter(|v| v.is_finite() && *v != 0.0) {
+                    self.emit_js_remainder_const(left, b_val)?;
+                    return Ok(());
+                }
                 // Evaluate both operands onto the value stack first so nested `%` never aliases scratch locals.
                 self.emit_expr(left)?;
                 self.emit_expr(right)?;
@@ -827,6 +1139,127 @@ impl<'a> FnCompiler<'a> {
             }
             other => Err(format!("expressão não suportada em Wasm: {other:?}")),
         }
+    }
+
+    /// Emits `a - trunc(a / b) * b` (or `a * (1/b)` when `b` is an exact normal power of 2)
+    /// for a constant finite non-zero divisor `b`. Assumes `a` is already stored in `a_idx`.
+    fn emit_trunc_rem_const(&mut self, a_idx: u32, b: f64) {
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        if let Some(recip) = exact_pow2_reciprocal(b) {
+            self.code.push(op::F64_CONST);
+            encode_f64(recip, &mut self.code);
+            self.code.push(op::F64_MUL);
+        } else {
+            self.code.push(op::F64_CONST);
+            encode_f64(b, &mut self.code);
+            self.code.push(op::F64_DIV);
+        }
+        self.code.push(op::F64_TRUNC);
+        self.code.push(op::F64_CONST);
+        encode_f64(b, &mut self.code);
+        self.code.push(op::F64_MUL);
+        self.code.push(op::F64_SUB);
+    }
+
+    /// Fast-path 1: `(a % b) == 0` / `(a % b) != 0` with constant finite non-zero `b`.
+    /// Omits `copysign(0.0, a)` and `|b| == Infinity` checks while preserving exact IEEE 754 results
+    /// (`NaN % b == 0` -> `false`, `NaN % b != 0` -> `true`, `Infinity % b == 0` -> `false`).
+    fn emit_mod_eq_zero_const(&mut self, a: &Expr, b: f64, is_eq: bool) -> Result<(), String> {
+        let (a_idx, _, _) = self.get_rem_scratch();
+        self.emit_expr(a)?;
+        self.code.push(op::LOCAL_SET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.emit_trunc_rem_const(a_idx, b);
+        self.code.push(op::F64_CONST);
+        encode_f64(0.0, &mut self.code);
+        self.code.push(if is_eq { op::F64_EQ } else { op::F64_NE });
+        Ok(())
+    }
+
+    /// Fast-path 2: `(a % b) == 0` / `(a % b) != 0` with dynamic `b`.
+    /// Omits `copysign(0.0, a)` and only checks `|b| == Infinity` when `r != 0.0 && a == 0.0`.
+    fn emit_mod_eq_zero_dynamic(&mut self, a: &Expr, b: &Expr, is_eq: bool) -> Result<(), String> {
+        let (a_idx, b_idx, _) = self.get_rem_scratch();
+        // Evaluate both operands onto the stack first so nested `%` never aliases scratch locals.
+        self.emit_expr(a)?;
+        self.emit_expr(b)?;
+        self.code.push(op::LOCAL_SET);
+        encode_uleb128(b_idx, &mut self.code);
+        self.code.push(op::LOCAL_SET);
+        encode_uleb128(a_idx, &mut self.code);
+
+        // r = a - trunc(a / b) * b
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(b_idx, &mut self.code);
+        self.code.push(op::F64_DIV);
+        self.code.push(op::F64_TRUNC);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(b_idx, &mut self.code);
+        self.code.push(op::F64_MUL);
+        self.code.push(op::F64_SUB);
+        self.code.push(op::F64_CONST);
+        encode_f64(0.0, &mut self.code);
+        self.code.push(op::F64_EQ);
+        self.code.push(op::IF);
+        self.code.push(ValType::I32.to_byte());
+        // r == 0.0 => true for `== 0`, false for `!= 0`
+        self.code.push(op::I32_CONST);
+        encode_sleb128(if is_eq { 1 } else { 0 }, &mut self.code);
+        self.code.push(op::ELSE);
+        // Handle `0 % Infinity == 0` and `-0 % -Infinity == 0` only off the hot path.
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.code.push(op::F64_CONST);
+        encode_f64(0.0, &mut self.code);
+        self.code.push(op::F64_EQ);
+        self.code.push(op::IF);
+        self.code.push(ValType::I32.to_byte());
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(b_idx, &mut self.code);
+        self.code.push(op::F64_ABS);
+        self.code.push(op::F64_CONST);
+        encode_f64(f64::INFINITY, &mut self.code);
+        self.code.push(if is_eq { op::F64_EQ } else { op::F64_NE });
+        self.code.push(op::ELSE);
+        self.code.push(op::I32_CONST);
+        encode_sleb128(if is_eq { 0 } else { 1 }, &mut self.code);
+        self.code.push(op::END);
+        self.code.push(op::END);
+        Ok(())
+    }
+
+    /// Fast-path 4: `a % b` value with constant finite non-zero `b`.
+    /// Omits `|b| == Infinity` while preserving `-0` via `f64.copysign(0.0, a)` when `r == 0.0`.
+    fn emit_js_remainder_const(&mut self, a: &Expr, b: f64) -> Result<(), String> {
+        let (a_idx, _, r_idx) = self.get_rem_scratch();
+        self.emit_expr(a)?;
+        self.code.push(op::LOCAL_SET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.emit_trunc_rem_const(a_idx, b);
+        self.code.push(op::LOCAL_TEE);
+        encode_uleb128(r_idx, &mut self.code);
+        self.code.push(op::F64_CONST);
+        encode_f64(0.0, &mut self.code);
+        self.code.push(op::F64_EQ);
+        self.code.push(op::IF);
+        self.code.push(ValType::F64.to_byte());
+        self.code.push(op::F64_CONST);
+        encode_f64(0.0, &mut self.code);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(a_idx, &mut self.code);
+        self.code.push(op::F64_COPYSIGN);
+        self.code.push(op::ELSE);
+        self.code.push(op::LOCAL_GET);
+        encode_uleb128(r_idx, &mut self.code);
+        self.code.push(op::END);
+        Ok(())
     }
 
     /// Emits ECMAScript-exact `a % b` on `f64`, popping `[a, b]` from the stack and pushing the result.
@@ -901,5 +1334,81 @@ impl<'a> FnCompiler<'a> {
         self.code.push(op::END);
 
         self.code.push(op::END);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trix::lexer::Span;
+
+    fn span() -> Span {
+        Span { start: 0, end: 0 }
+    }
+
+    fn num(n: f64) -> Expr {
+        Expr {
+            kind: ExprKind::Number(n),
+            span: span(),
+        }
+    }
+
+    fn neg(e: Expr) -> Expr {
+        Expr {
+            kind: ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: Box::new(e),
+            },
+            span: span(),
+        }
+    }
+
+    fn bin(l: Expr, op: BinOp, r: Expr) -> Expr {
+        Expr {
+            kind: ExprKind::Binary {
+                left: Box::new(l),
+                op,
+                right: Box::new(r),
+            },
+            span: span(),
+        }
+    }
+
+    #[test]
+    fn eval_const_num_strict_rules() {
+        assert_eq!(eval_const_num(&bin(num(2.0), BinOp::Add, num(3.0))), Some(5.0));
+        assert_eq!(eval_const_num(&bin(num(10.0), BinOp::Mod, num(3.0))), Some(1.0));
+        assert_eq!(eval_const_num(&bin(neg(num(7.0)), BinOp::Mod, num(2.0))), Some(-1.0));
+        assert_eq!(eval_const_num(&neg(neg(num(5.0)))), Some(5.0));
+        // Must NOT fold non-finite or -0.0
+        assert_eq!(eval_const_num(&bin(num(1.0), BinOp::Div, num(0.0))), None);
+        assert_eq!(eval_const_num(&bin(num(0.0), BinOp::Div, num(0.0))), None);
+        assert_eq!(eval_const_num(&bin(num(10.0), BinOp::Mod, num(0.0))), None);
+        assert_eq!(eval_const_num(&neg(num(0.0))), None);
+        assert_eq!(eval_const_num(&num(-0.0)), None);
+        assert_eq!(eval_const_num(&bin(neg(num(1.0)), BinOp::Mul, num(0.0))), None);
+        assert_eq!(eval_const_num(&bin(neg(num(6.0)), BinOp::Mod, num(3.0))), None);
+        assert_eq!(eval_const_num(&bin(num(1e308), BinOp::Mul, num(10.0))), None);
+        assert_eq!(eval_const_num(&bin(num(1e308), BinOp::Add, num(1e308))), None);
+        // Operand is -0.0 => must NOT fold even if outer op yields finite non-zero
+        assert_eq!(eval_const_num(&bin(neg(num(0.0)), BinOp::Add, num(1.0))), None);
+    }
+
+    #[test]
+    fn exact_pow2_reciprocal_bounds() {
+        assert_eq!(exact_pow2_reciprocal(2.0), Some(0.5));
+        assert_eq!(exact_pow2_reciprocal(4.0), Some(0.25));
+        assert_eq!(exact_pow2_reciprocal(-8.0), Some(-0.125));
+        assert_eq!(exact_pow2_reciprocal(0.5), Some(2.0));
+        assert_eq!(exact_pow2_reciprocal(3.0), None);
+        assert_eq!(exact_pow2_reciprocal(2.5), None);
+        assert_eq!(exact_pow2_reciprocal(0.0), None);
+        assert_eq!(exact_pow2_reciprocal(-0.0), None);
+        assert_eq!(exact_pow2_reciprocal(f64::INFINITY), None);
+        assert_eq!(exact_pow2_reciprocal(f64::NAN), None);
+        // Outside [1e-300, 1e300]
+        assert_eq!(exact_pow2_reciprocal(f64::from_bits(1)), None); // smallest subnormal
+        assert_eq!(exact_pow2_reciprocal(1e-305), None);
+        assert_eq!(exact_pow2_reciprocal(2.0_f64.powi(1000)), None);
     }
 }

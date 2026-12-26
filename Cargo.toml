@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "trix-lang"
-version = "1.8.0"
+version = "1.8.2"
 edition = "2021"
 license = "MIT"
 description = "Statically typed, readable programming language (.txr) that transpiles to zero-overhead JavaScript ESModules with reactive let, typed extern interop, and pure-Rust Source Maps v3."

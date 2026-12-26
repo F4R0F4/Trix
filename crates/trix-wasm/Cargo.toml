@@ -1,6 +1,6 @@
 [package]
 name = "trix-wasm"
-version = "1.8.0"
+version = "1.8.2"
 edition = "2021"
 license = "MIT"
 description = "Pure-Rust zero-dependency WebAssembly v1 accelerator for pure scalar Trix functions."
@@ -10,4 +10,4 @@ keywords = ["trix", "wasm", "webassembly", "compiler"]
 categories = ["compilers", "command-line-utilities"]
 
 [dependencies]
-trix = { package = "trix-lang", version = "1.8.0", path = "../.." }
+trix = { package = "trix-lang", version = "1.8.2", path = "../.." }
