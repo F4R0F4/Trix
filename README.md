@@ -233,7 +233,6 @@ Microbenchmarks de CPU executados localmente (`i5-1335U`, mediana de 3 execuçõ
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Guia de contribuição:** [CONTRIBUTING.md](./CONTRIBUTING.md)
-- **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
   - [examples/modal_demo/](./examples/modal_demo/) — Showcase de Modal Nativo (`dom:appendCss`, `dom:setCss`, `dom:setHtml`, `dom:appendHtml`, `dom:setText`, `dom:waitClick`, `dom:remove` e `kill:`; roda em `trix dev` e `trix desktop`)

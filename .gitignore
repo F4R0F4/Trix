@@ -4,3 +4,4 @@ dist/
 *.swo
 *~
 .DS_Store
+AI_CONTEXT.md
