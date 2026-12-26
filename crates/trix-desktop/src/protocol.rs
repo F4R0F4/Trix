@@ -12,7 +12,7 @@ pub fn mime_type_for(path: &Path) -> &'static str {
         Some("html") => "text/html; charset=utf-8",
         Some("mjs") | Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
+        Some("json") | Some("map") => "application/json; charset=utf-8",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("svg") => "image/svg+xml",

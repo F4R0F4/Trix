@@ -48,7 +48,21 @@ pub fn compile_entry_web_to(entry_path: &Path, output_path: &Path) -> Result<(),
             .join("\n")
     })?;
 
-    let js = trix::codegen::javascript::generate_for_target(&program, &ctx, trix::Target::Web);
+    let options = trix::codegen::javascript::CodegenOptions {
+        source_map: true,
+        generated_file: output_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string()),
+        output_dir: output_path.parent().map(|p| p.to_path_buf()),
+        loader_source_map: Some(&source_map),
+    };
+    let generated = trix::codegen::javascript::generate_with_options(
+        &program,
+        &ctx,
+        trix::Target::Web,
+        &options,
+    );
 
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -56,9 +70,18 @@ pub fn compile_entry_web_to(entry_path: &Path, output_path: &Path) -> Result<(),
         })?;
     }
 
-    fs::write(output_path, js).map_err(|e| {
+    fs::write(output_path, &generated.code).map_err(|e| {
         format!("Erro ao escrever '{}': {e}", output_path.display())
     })?;
+
+    if let Some(map_json) = &generated.source_map {
+        let mut map_os = output_path.as_os_str().to_os_string();
+        map_os.push(".map");
+        let map_path = PathBuf::from(map_os);
+        fs::write(&map_path, map_json).map_err(|e| {
+            format!("Erro ao escrever '{}': {e}", map_path.display())
+        })?;
+    }
 
     Ok(())
 }
@@ -111,5 +134,37 @@ mod tests {
 
         assert!(err.contains("Erro semântico"), "got: {err}");
         assert!(err.contains("[E"), "expected error code in diagnostic, got: {err}");
+    }
+
+    #[test]
+    fn rebases_relative_extern_specifiers_and_emits_source_map() {
+        let tmp_dir = unique_temp_dir("trix_desktop_extern_rebase");
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let entry = tmp_dir.join("app.txr");
+        let out = tmp_dir.join("dist").join("app.mjs");
+        let map = tmp_dir.join("dist").join("app.mjs.map");
+        fs::write(
+            &entry,
+            "extern './helper.mjs' as helper (\n  fn ping() -> num\n)\nvars(\n  num: x\n)\nmain(\n  attribute:x = helper:ping()\n)\nload:main()\n",
+        )
+        .unwrap();
+
+        let res = compile_entry_web_to(&entry, &out);
+        let js = res.and_then(|()| {
+            fs::read_to_string(&out).map_err(|e| format!("read js error: {e}"))
+        });
+        let map_exists = map.exists();
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        let js = js.expect("extern program should compile cleanly for Target::Web");
+        assert!(
+            js.contains("import * as _ext_helper from '../helper.mjs';"),
+            "expected rebased extern import, got:\n{js}"
+        );
+        assert!(
+            js.contains("//# sourceMappingURL=app.mjs.map"),
+            "expected sourceMappingURL comment, got:\n{js}"
+        );
+        assert!(map_exists, "expected dist/app.mjs.map to be emitted");
     }
 }
