@@ -6,6 +6,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/trix-lang.svg)](https://crates.io/crates/trix-lang)
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/f4r0f4.trix-lang?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang)
+[![Open VSX](https://img.shields.io/open-vsx/v/f4r0f4/trix-lang?label=Open%20VSX)](https://open-vsx.org/extension/f4r0f4/trix-lang)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
@@ -85,7 +86,7 @@
 | **[`trix-lang`](https://crates.io/crates/trix-lang)** (binário `trix`) | **Sim (base)** | Compilador principal (`.txr` → `.mjs`), `trix run`, `trix build`, `trix check`, `trix fmt` e `trix dev`. Zero dependências externas. | `cargo install trix-lang` |
 | **[`trix-lsp`](https://crates.io/crates/trix-lsp)** | Opcional (IDE) | Servidor Language Server Protocol (LSP) que dá autocomplete, hover, go-to-definition e diagnósticos em tempo real ao digitar no editor. | `cargo install trix-lsp` |
 | **[`trix-desktop`](https://crates.io/crates/trix-desktop)** | Opcional (Desktop) | Casca desktop nativa com WebView (`tao` + `wry`) para rodar apps `.txr` em janela nativa via `trix desktop` (no Linux requer `webkit2gtk-4.1` / `gtk3`). | `cargo install trix-desktop` |
-| **Extensão VS Code (`f4r0f4.trix-lang`)** | Opcional (VS Code) | Syntax highlighting, ícone `.txr`, snippets, formatação e cliente LSP automático (usa `trix-lsp` se instalado, ou faz fallback para `trix`). | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) / `ext install f4r0f4.trix-lang` |
+| **Extensão VS Code (`f4r0f4.trix-lang`)** | Opcional (VS Code / Forks) | Syntax highlighting, ícone `.txr`, snippets, formatação e cliente LSP automático (usa `trix-lsp` se instalado, ou faz fallback para `trix`). | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) · [Open VSX](https://open-vsx.org/extension/f4r0f4/trix-lang) |
 
 **Qual instalar?**
 - **Só compilar e rodar `.txr` (CLI / Web):** apenas `cargo install trix-lang`.
@@ -158,7 +159,16 @@ cargo run -- run examples/v03_demo.txr
 
 ## Extensão VS Code
 
-A extensão oficial **`f4r0f4.trix-lang`** está disponível no [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) (`ext install f4r0f4.trix-lang`) e em [`editors/vscode/`](./editors/vscode/) com zero dependências npm e cliente LSP integrado. Consulte [`editors/vscode/README.md`](./editors/vscode/README.md) para instruções de instalação, configuração de `trix.executablePath` / `trix.lspPath` e empacotamento `.vsix`.
+A extensão oficial **`f4r0f4.trix-lang`** está disponível no [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=f4r0f4.trix-lang) (`ext install f4r0f4.trix-lang`), no [Open VSX](https://open-vsx.org/extension/f4r0f4/trix-lang) (Cursor, VSCodium, Windsurf e forks) e em [`editors/vscode/`](./editors/vscode/) com zero dependências npm e cliente LSP integrado. Consulte [`editors/vscode/README.md`](./editors/vscode/README.md) para instruções de instalação, configuração de `trix.executablePath` / `trix.lspPath` e empacotamento `.vsix`.
+
+## Agent Skill (`skills/trix-lang/`)
+
+A skill oficial [`skills/trix-lang/SKILL.md`](./skills/trix-lang/SKILL.md) (padrão aberto **Agent Skills**) ensina assistentes de IA (Antigravity, Claude Code, Cursor, Codex, etc.) a escrever, validar (`trix check --json`) e formatar (`trix fmt`) código `.txr` v1.7.0 sem alucinar sintaxe:
+
+```bash
+mkdir -p ~/.agents/skills/trix-lang
+cp skills/trix-lang/SKILL.md ~/.agents/skills/trix-lang/SKILL.md
+```
 
 ## Exemplo Rápido (`time:` / `http:` / `try` / `catch`)
 
