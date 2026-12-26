@@ -188,9 +188,7 @@ pub fn check_program_for_target(
         }
     }
 
-    if target == crate::Target::Web {
-        check_web_target_program(program, &mut errors);
-    }
+    check_target_program(program, target, &mut errors);
 
     if errors.is_empty() {
         Ok(json_parse_types)
@@ -199,7 +197,11 @@ pub fn check_program_for_target(
     }
 }
 
-fn check_web_target_program(program: &Program, errors: &mut Vec<SemanticError>) {
+fn check_target_program(
+    program: &Program,
+    target: crate::Target,
+    errors: &mut Vec<SemanticError>,
+) {
     for item in &program.items {
         match item {
             TopLevelItem::VarsBlock(_)
@@ -207,66 +209,88 @@ fn check_web_target_program(program: &Program, errors: &mut Vec<SemanticError>) 
             | TopLevelItem::Import { .. } => {}
             TopLevelItem::FnDef(f) => {
                 for stmt in &f.body {
-                    check_web_target_stmt(stmt, errors);
+                    check_target_stmt(stmt, target, errors);
                 }
             }
             TopLevelItem::Block(block) => {
                 for stmt in &block.body {
-                    check_web_target_stmt(stmt, errors);
+                    check_target_stmt(stmt, target, errors);
                 }
             }
-            TopLevelItem::Stmt(stmt) => check_web_target_stmt(stmt, errors),
+            TopLevelItem::Stmt(stmt) => check_target_stmt(stmt, target, errors),
         }
     }
 }
 
-fn check_web_target_call(module: &str, action: &str, span: Span, errors: &mut Vec<SemanticError>) {
-    if module == "file" {
-        errors.push(
-            SemanticError::new(
-                "E039",
-                span,
-                format!("Módulo 'file:{action}' não é suportado no alvo '--target=web'"),
-            )
-            .with_hint("O módulo 'file:' requer '--target=node'; no navegador, use 'http:' ou estado em memória."),
-        );
-    } else if module == "console"
-        && matches!(
-            action,
-            "read" | "readNum" | "readChar" | "readBool" | "readKey"
-        )
-    {
-        errors.push(
-            SemanticError::new(
-                "E039",
-                span,
-                format!("Ação 'console:{action}' não é suportada no alvo '--target=web'"),
-            )
-            .with_hint("Leitura de terminal ('console:read*') requer '--target=node'; no navegador, passe dados pelo DOM para as funções exportadas."),
-        );
+fn check_target_call(
+    module: &str,
+    action: &str,
+    span: Span,
+    target: crate::Target,
+    errors: &mut Vec<SemanticError>,
+) {
+    match target {
+        crate::Target::Web => {
+            if module == "file" {
+                errors.push(
+                    SemanticError::new(
+                        "E039",
+                        span,
+                        format!("Módulo 'file:{action}' não é suportado no alvo '--target=web'"),
+                    )
+                    .with_hint("O módulo 'file:' requer '--target=node'; no navegador, use 'http:' ou estado em memória."),
+                );
+            } else if module == "console"
+                && matches!(
+                    action,
+                    "read" | "readNum" | "readChar" | "readBool" | "readKey"
+                )
+            {
+                errors.push(
+                    SemanticError::new(
+                        "E039",
+                        span,
+                        format!("Ação 'console:{action}' não é suportada no alvo '--target=web'"),
+                    )
+                    .with_hint("Leitura de terminal ('console:read*') requer '--target=node'; no navegador, passe dados pelo DOM para as funções exportadas."),
+                );
+            }
+        }
+        crate::Target::Node => {
+            if module == "dom" {
+                errors.push(
+                    SemanticError::new(
+                        "E039",
+                        span,
+                        format!("Ação 'dom:{action}' requer '--target=web'"),
+                    )
+                    .with_hint("O módulo 'dom:' manipula o DOM do navegador/WebView; compile com '--target=web', 'trix dev' ou 'trix desktop'."),
+                );
+            }
+        }
     }
 }
 
-fn check_web_target_stmt(stmt: &Stmt, errors: &mut Vec<SemanticError>) {
+fn check_target_stmt(stmt: &Stmt, target: crate::Target, errors: &mut Vec<SemanticError>) {
     match stmt {
         Stmt::LocalVars { .. } | Stmt::Kill { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
-        Stmt::Attribute { value, .. } => check_web_target_expr(value, errors),
+        Stmt::Attribute { value, .. } => check_target_expr(value, target, errors),
         Stmt::AttributeIndex { index, value, .. } => {
-            check_web_target_expr(index, errors);
-            check_web_target_expr(value, errors);
+            check_target_expr(index, target, errors);
+            check_target_expr(value, target, errors);
         }
         Stmt::AttributePath { steps, value, .. } => {
             for step in steps {
                 if let AccessStep::Index(idx) = step {
-                    check_web_target_expr(idx, errors);
+                    check_target_expr(idx, target, errors);
                 }
             }
-            check_web_target_expr(value, errors);
+            check_target_expr(value, target, errors);
         }
-        Stmt::LetFormula { expr, .. } => check_web_target_expr(expr, errors),
+        Stmt::LetFormula { expr, .. } => check_target_expr(expr, target, errors),
         Stmt::Load { args, .. } => {
             for arg in args {
-                check_web_target_expr(arg, errors);
+                check_target_expr(arg, target, errors);
             }
         }
         Stmt::Call {
@@ -275,14 +299,14 @@ fn check_web_target_stmt(stmt: &Stmt, errors: &mut Vec<SemanticError>) {
             args,
             span,
         } => {
-            check_web_target_call(module, action, *span, errors);
+            check_target_call(module, action, *span, target, errors);
             for arg in args {
-                check_web_target_call_arg(arg, errors);
+                check_target_call_arg(arg, target, errors);
             }
         }
         Stmt::Pipe { steps, .. } => {
             for step in steps {
-                check_web_target_stmt(step, errors);
+                check_target_stmt(step, target, errors);
             }
         }
         Stmt::If {
@@ -291,38 +315,38 @@ fn check_web_target_stmt(stmt: &Stmt, errors: &mut Vec<SemanticError>) {
             else_body,
             ..
         } => {
-            check_web_target_condition(condition, errors);
+            check_target_condition(condition, target, errors);
             for s in then_body {
-                check_web_target_stmt(s, errors);
+                check_target_stmt(s, target, errors);
             }
             if let Some(else_stmts) = else_body {
                 for s in else_stmts {
-                    check_web_target_stmt(s, errors);
+                    check_target_stmt(s, target, errors);
                 }
             }
         }
         Stmt::While {
             condition, body, ..
         } => {
-            check_web_target_condition(condition, errors);
+            check_target_condition(condition, target, errors);
             for s in body {
-                check_web_target_stmt(s, errors);
+                check_target_stmt(s, target, errors);
             }
         }
         Stmt::For { source, body, .. } => {
             match source {
                 ForSource::Range { start, end } => {
-                    check_web_target_expr(start, errors);
-                    check_web_target_expr(end, errors);
+                    check_target_expr(start, target, errors);
+                    check_target_expr(end, target, errors);
                 }
-                ForSource::Iterable(expr) => check_web_target_expr(expr, errors),
+                ForSource::Iterable(expr) => check_target_expr(expr, target, errors),
             }
             for s in body {
-                check_web_target_stmt(s, errors);
+                check_target_stmt(s, target, errors);
             }
         }
         Stmt::Return { value, .. } | Stmt::Throw { value, .. } => {
-            check_web_target_expr(value, errors);
+            check_target_expr(value, target, errors);
         }
         Stmt::TryCatch {
             try_body,
@@ -330,72 +354,72 @@ fn check_web_target_stmt(stmt: &Stmt, errors: &mut Vec<SemanticError>) {
             ..
         } => {
             for s in try_body {
-                check_web_target_stmt(s, errors);
+                check_target_stmt(s, target, errors);
             }
             for s in catch_body {
-                check_web_target_stmt(s, errors);
+                check_target_stmt(s, target, errors);
             }
         }
     }
 }
 
-fn check_web_target_condition(cond: &Condition, errors: &mut Vec<SemanticError>) {
+fn check_target_condition(cond: &Condition, target: crate::Target, errors: &mut Vec<SemanticError>) {
     match cond {
-        Condition::Expr(e) => check_web_target_expr(e, errors),
-        Condition::Distributed { value, .. } => check_web_target_expr(value, errors),
+        Condition::Expr(e) => check_target_expr(e, target, errors),
+        Condition::Distributed { value, .. } => check_target_expr(value, target, errors),
     }
 }
 
-fn check_web_target_call_arg(arg: &CallArg, errors: &mut Vec<SemanticError>) {
+fn check_target_call_arg(arg: &CallArg, target: crate::Target, errors: &mut Vec<SemanticError>) {
     match arg {
-        CallArg::Expr(e) => check_web_target_expr(e, errors),
+        CallArg::Expr(e) => check_target_expr(e, target, errors),
         CallArg::Interpolated(parts) => {
             for p in parts {
-                check_web_target_expr(p, errors);
+                check_target_expr(p, target, errors);
             }
         }
     }
 }
 
-fn check_web_target_expr(expr: &Expr, errors: &mut Vec<SemanticError>) {
+fn check_target_expr(expr: &Expr, target: crate::Target, errors: &mut Vec<SemanticError>) {
     match &expr.kind {
         ExprKind::Number(_) | ExprKind::StringLit(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {}
-        ExprKind::Unary { expr: inner, .. } => check_web_target_expr(inner, errors),
+        ExprKind::Unary { expr: inner, .. } => check_target_expr(inner, target, errors),
         ExprKind::Binary { left, right, .. } => {
-            check_web_target_expr(left, errors);
-            check_web_target_expr(right, errors);
+            check_target_expr(left, target, errors);
+            check_target_expr(right, target, errors);
         }
         ExprKind::Call {
             module,
             action,
             args,
         } => {
-            check_web_target_call(module, action, expr.span, errors);
+            check_target_call(module, action, expr.span, target, errors);
             for arg in args {
-                check_web_target_call_arg(arg, errors);
+                check_target_call_arg(arg, target, errors);
             }
         }
         ExprKind::FnCall { args, .. } | ExprKind::ListLit(args) => {
             for arg in args {
-                check_web_target_expr(arg, errors);
+                check_target_expr(arg, target, errors);
             }
         }
         ExprKind::MapLit(entries) => {
             for (k, v) in entries {
-                check_web_target_expr(k, errors);
-                check_web_target_expr(v, errors);
+                check_target_expr(k, target, errors);
+                check_target_expr(v, target, errors);
             }
         }
-        ExprKind::Index { target, index } => {
-            check_web_target_expr(target, errors);
-            check_web_target_expr(index, errors);
+        ExprKind::Index { target: tgt, index } => {
+            check_target_expr(tgt, target, errors);
+            check_target_expr(index, target, errors);
         }
         ExprKind::StructLit { fields, .. } => {
             for (_, val) in fields {
-                check_web_target_expr(val, errors);
+                check_target_expr(val, target, errors);
             }
         }
-        ExprKind::FieldAccess { target, .. } => check_web_target_expr(target, errors),
+        ExprKind::FieldAccess { target: tgt, .. } => check_target_expr(tgt, target, errors),
     }
 }
 
@@ -2429,6 +2453,21 @@ fn check_call(
                 errors,
             );
         }
+        "dom" => {
+            return check_dom_call(
+                action,
+                args,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+                expect_value,
+            );
+        }
         _ => {}
     }
 
@@ -2497,7 +2536,7 @@ fn check_call(
                 span,
                 format!("Módulo desconhecido '{}'", module),
             )
-            .with_hint("Módulos disponíveis: console, list, map, math, text, json, convert, file, time, http."),
+            .with_hint("Módulos disponíveis: console, list, map, math, text, json, convert, file, time, http, dom."),
         );
         return None;
     }
@@ -3439,6 +3478,384 @@ fn check_http_call(
         }
         _ => {
             errors.push(SemanticError::new("E037", span, format!("Ação desconhecida 'http:{}'", action)));
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_dom_text_or_interp_arg(
+    arg: &CallArg,
+    action: &str,
+    arg_label: &str,
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+) {
+    match arg {
+        CallArg::Expr(_) => check_typed_arg(
+            arg,
+            "dom",
+            action,
+            arg_label,
+            &VarType::Text,
+            span,
+            symbols,
+            let_targets,
+            locals,
+            fn_ctx,
+            in_let,
+            json_parse_types,
+            errors,
+        ),
+        CallArg::Interpolated(parts) => {
+            for p in parts {
+                infer_expr(
+                    p,
+                    None,
+                    symbols,
+                    let_targets,
+                    locals,
+                    fn_ctx,
+                    in_let,
+                    json_parse_types,
+                    errors,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_dom_call(
+    action: &str,
+    args: &[CallArg],
+    span: Span,
+    symbols: &SymbolTable,
+    let_targets: &HashSet<String>,
+    locals: &HashMap<String, LocalVarInfo>,
+    fn_ctx: Option<&VarType>,
+    in_let: bool,
+    json_parse_types: &mut HashMap<(usize, usize), VarType>,
+    errors: &mut Vec<SemanticError>,
+    expect_value: bool,
+) -> Option<VarType> {
+    if fn_ctx.is_some() {
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Função pura 'fn' não pode chamar 'dom:{}'", action),
+            )
+            .with_hint("O módulo 'dom:' é impuro e exclusivo de blocos no navegador/WebView."),
+        );
+        return None;
+    }
+    if in_let {
+        errors.push(
+            SemanticError::new(
+                "E034",
+                span,
+                format!("Fórmula 'let' não pode chamar 'dom:{}'", action),
+            )
+            .with_hint("O módulo 'dom:' é impuro e exclusivo de blocos no navegador/WebView; fórmulas 'let' devem ser puras."),
+        );
+        return None;
+    }
+
+    match action {
+        "setHtml" | "setText" | "appendHtml" | "setCss" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    format!(
+                        "Ação 'dom:{}' não retorna valor e não pode ser usada em expressão",
+                        action
+                    ),
+                ));
+            }
+            if args.len() != 2 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:{}' espera 2 argumentos, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_dom_text_or_interp_arg(
+                &args[1],
+                action,
+                "argumento 2",
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        "appendCss" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    "Ação 'dom:appendCss' não retorna valor e não pode ser usada em expressão",
+                ));
+            }
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:appendCss' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_dom_text_or_interp_arg(
+                &args[0],
+                action,
+                "argumento 1",
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        "remove" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    "Ação 'dom:remove' não retorna valor e não pode ser usada em expressão",
+                ));
+            }
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:remove' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        "setValue" | "addClass" | "removeClass" => {
+            if expect_value {
+                errors.push(SemanticError::new(
+                    "E031",
+                    span,
+                    format!(
+                        "Ação 'dom:{}' não retorna valor e não pode ser usada em expressão",
+                        action
+                    ),
+                ));
+            }
+            if args.len() != 2 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:{}' espera 2 argumentos, mas recebeu {}",
+                        action,
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "dom",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            None
+        }
+        "value" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:value' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        "waitEvent" => {
+            if args.len() != 2 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:waitEvent' espera 2 argumentos, mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            check_typed_arg(
+                &args[1],
+                "dom",
+                action,
+                "argumento 2",
+                &VarType::Text,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        "waitClick" => {
+            if args.len() != 1 {
+                errors.push(SemanticError::new(
+                    "E037",
+                    span,
+                    format!(
+                        "'dom:waitClick' espera 1 argumento, mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            let expected_list = VarType::List(Box::new(VarType::Text));
+            check_typed_arg(
+                &args[0],
+                "dom",
+                action,
+                "argumento 1",
+                &expected_list,
+                span,
+                symbols,
+                let_targets,
+                locals,
+                fn_ctx,
+                in_let,
+                json_parse_types,
+                errors,
+            );
+            Some(VarType::Text)
+        }
+        _ => {
+            errors.push(SemanticError::new(
+                "E037",
+                span,
+                format!("Ação desconhecida 'dom:{}'", action),
+            ));
             None
         }
     }

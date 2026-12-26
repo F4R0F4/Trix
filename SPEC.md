@@ -1,4 +1,4 @@
-# Trix Language Specification (`v1.5.0`)
+# Trix Language Specification (`v1.6.0`)
 
 - **Extensão de arquivo:** `.txr`
 - **Alvo de transpilação:** JavaScript (ESModules para Node.js / Bun / navegador)
@@ -700,7 +700,7 @@ load:main()
 
 ### 6.2 Tree-shaking do Runtime & Alvo Web (`--target=web`) (`v1.3.0`)
 
-- **Tree-shaking modular do `RUNTIME_JS`:** o compilador analisa o uso real de módulos/helpers na AST (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e emite no `.mjs` **apenas** os helpers necessários:
+- **Tree-shaking modular do `RUNTIME_JS`:** o compilador analisa o uso real de módulos/helpers na AST (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`, `_dom`) e emite no `.mjs` **apenas** os helpers necessários:
   - `node:fs/promises` só é importado quando `file:` é usado.
   - `node:readline` (`_rl` / `_question`) só é importado/inicializado quando há uso real de `console:read*` (evitando abrir `stdin` em scripts que só usam `file:` ou `console:print*`).
   - `node:process` (`stdin` / `stdout`) só é importado quando `console:readKey` (ou `console:read*`) é usado.
@@ -714,6 +714,44 @@ load:main()
     - `export const kill = { <bloco>: () => { _active.get("<bloco>")?.abort(); _active.delete("<bloco>"); }, ... };`
     - `export { state, _fn_<nome> as <nome>, ... };`
     Permite que um `index.html` importe o `.mjs` diretamente via `<script type="module">` sem precisar de `server.mjs`.
+
+### 6.3 Módulo Nativo `dom:` (Exclusivo `--target=web` / `trix-desktop`) (`v1.6.0`)
+
+Permite manipular HTML, CSS, atributos, eventos e modais diretamente em `.txr` usando o ciclo de vida nativo (`load:` / `kill:`) sem callbacks:
+
+- **Pureza e alvo:** `dom:` é **impuro** (proibido em `fn` pura e fórmulas `let` → **`E034`**) e **exclusivo de `--target=web`** (usar `dom:*` em `--target=node` gera erro estruturado **`E039`** com `hint:` sugerindo `--target=web`).
+- **Tree-shaking:** `_dom` só é emitido no `.mjs` quando `dom:` é efetivamente usado na AST.
+- **Interpolação de strings:** `setHtml`, `setText`, `appendHtml`, `appendCss` e `setCss` aceitam argumentos interpolados (`CallArg::Interpolated`) no conteúdo HTML/CSS/texto (além de expressões `text` simples).
+
+#### Ações síncronas (sem `await`)
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `dom:setHtml(selector, html)` | `(text, text) -> void` | Define `innerHTML` do primeiro elemento que casa com `selector` (proibido em expressão) |
+| `dom:setText(selector, value)` | `(text, text) -> void` | Define `textContent` (seguro contra XSS; proibido em expressão) |
+| `dom:appendHtml(selector, html)` | `(text, text) -> void` | Insere HTML no fim via `insertAdjacentHTML('beforeend', ...)` (proibido em expressão) |
+| `dom:appendCss(css)` | `text -> void` | Injeta `<style>` em `document.head` com deduplicação automática por conteúdo (proibido em expressão) |
+| `dom:setCss(id, css)` | `(text, text) -> void` | Cria ou atualiza `<style data-trix-css="<id>">` em `document.head` (proibido em expressão) |
+| `dom:remove(selector)` | `text -> void` | Remove o elemento do DOM se existir (`el?.remove()`; proibido em expressão) |
+| `dom:value(selector)` | `text -> text` | Lê `.value` de `<input>`/`<select>`/`<textarea>` (`""` se ausente) |
+| `dom:setValue(selector, value)` | `(text, text) -> void` | Escreve `.value` (proibido em expressão) |
+| `dom:addClass(selector, cls)` | `(text, text) -> void` | Adiciona classe via `classList.add(cls)` (proibido em expressão) |
+| `dom:removeClass(selector, cls)` | `(text, text) -> void` | Remove classe via `classList.remove(cls)` (proibido em expressão) |
+
+#### Ações assíncronas com `AbortController` (`_ctrl.signal`)
+| Comando Trix | Assinatura | Comportamento |
+| --- | --- | --- |
+| `dom:waitEvent(selector, event)` | `(text, text) -> text` | Aguarda o próximo evento `event` em `selector` e retorna `selector` (ou `""` se ausente ou abortado por `kill:`) |
+| `dom:waitClick(selectors)` | `list<text> -> text` | Registra `{ signal, once: true }` em todos os seletores via `AbortController` filho vinculado a `_ctrl.signal`, resolve com o seletor clicado e remove todos os demais listeners imediatamente (ou `""` se abortado por `kill:`) |
+
+```trix
+modalConfirmacao(text: msg)(
+  dom:appendCss('.trix-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center}.trix-modal{background:#18181b;color:#fff;padding:24px;border-radius:12px}')
+  dom:appendHtml('body', '<div id="modal-bg" class="trix-overlay"><div class="trix-modal"><p>' msg '</p><button id="btn-ok">Confirmar</button><button id="btn-cancel">Cancelar</button></div></div>')
+  attribute:escolha = dom:waitClick(['#btn-ok', '#btn-cancel'])
+  dom:remove('#modal-bg')
+  kill:modalConfirmacao()
+)
+```
 
 ## 7. Exemplo Completo (calc.txr)
 
@@ -746,10 +784,10 @@ main(
 load:main()
 ```
 
-## 8. Convenções para o Compilador (`v1.5.0`)
+## 8. Convenções para o Compilador (`v1.6.0`)
 
-- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.5.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
-- **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
+- **Arquitetura Cargo Workspace (`v1.4.0`–`v1.6.0`):** o repositório é organizado como workspace mantendo o compilador principal `trix` (raiz) com **zero dependências externas**, e crates auxiliares isoladas em `crates/` (`crates/trix-lsp` para o servidor LSP e `crates/trix-desktop` para a casca desktop nativa com WebView).
+- **Palavras reservadas (32):** `vars`, `num`, `text`, `char`, `bool`, `list`, `map`, `struct`, `let`, `attribute`, `if`, `then`, `else`, `end`, `or`, `and`, `not`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw`, `fn`, `return`, `import`, `load`, `kill`, `true`, `false`. (`math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo, não palavras reservadas; `text`, `list` e `map` também funcionam como nome de módulo quando seguidos de `:`.)
 - **Delimitadores e operadores especiais:** `[` `]` (listas e indexação de lista/mapa), `.` (acesso a campo de `struct`), `..` (intervalo) e `->` (tipo de retorno de `fn`).
 - **Ordem de fases:** `Loader (import graph + overlays + SourceMap) -> Lexer -> Parser (AST) -> Semantic/Type, Purity, Target, Definite-Return & Cycle Check -> Tree-Shaken JS Codegen (node | web)`.
 - **Fora de escopo na v1.5.0 (planejado para `v1.6+`):** interop direta com pacotes npm externos e empacotamento/instaladores nativos por SO (`.AppImage`/`.msi`/`.dmg`).
@@ -788,7 +826,7 @@ Cada erro emitido pelo compilador carrega `code` (`E0xx`), `file`, `line`, `colu
 | `E001`–`E003` | Léxico | Caractere inválido / `{}` / `;`, aspas duplas `"..."`, string não fechada |
 | `E010`–`E012` | Parser | Atribuição sem `attribute:`, literal de `struct` usando `:` em vez de `=`, token/estrutura inesperada |
 | `E020`–`E022` | Loader (`import`) | Arquivo não encontrado / erro de leitura, ciclo de `import`, instrução executável no topo de módulo importado |
-| `E030`–`E039` | Semântica | `E030` símbolo não declarado / shadowing / duplicado; `E031` tipo incompatível (incl. `+` com `text`); `E032` imutabilidade (parâmetro, `for`, `catch`, alvo de `let`); `E033` `vars`/`let` em escopo proibido (`if`/`while`/`for`/`try`/`catch`); `E034` pureza de `fn` / `let` (global, I/O ou ação assíncrona); `E035` ciclo em `let` ou `struct`; `E036` retorno ausente / `return` ou `break`/`continue` fora de contexto; `E037` aridade ou módulo/ação desconhecido; `E038` `struct` ou lista/mapa inválido (campo ausente/duplicado, `[]`/`map()`/`json:parse` sem contexto tipado); `E039` incompatibilidade de alvo (`file:*` ou `console:read*` em `--target=web`) |
+| `E030`–`E039` | Semântica | `E030` símbolo não declarado / shadowing / duplicado; `E031` tipo incompatível (incl. `+` com `text`); `E032` imutabilidade (parâmetro, `for`, `catch`, alvo de `let`); `E033` `vars`/`let` em escopo proibido (`if`/`while`/`for`/`try`/`catch`); `E034` pureza de `fn` / `let` (global, I/O ou ação assíncrona); `E035` ciclo em `let` ou `struct`; `E036` retorno ausente / `return` ou `break`/`continue` fora de contexto; `E037` aridade ou módulo/ação desconhecido; `E038` `struct` ou lista/mapa inválido (campo ausente/duplicado, `[]`/`map()`/`json:parse` sem contexto tipado); `E039` incompatibilidade de alvo (`file:*`/`console:read*` em `--target=web` ou `dom:*` em `--target=node`) |
 
 #### Formato no terminal
 ```text
@@ -816,7 +854,7 @@ Implementado na crate isolada `crates/trix-lsp` (dependendo da lib local `trix`,
   - `textDocument/publishDiagnostics`: disparado em `didOpen`, `didChange` e `didSave` usando o buffer em memória, exibindo código `E0xx` + `hint:` e publicando diagnósticos por arquivo (incluindo módulos importados).
   - `textDocument/hover`: exibe tipos de variáveis (`vars` globais/locais, parâmetros, `for`/`catch`), campos de `struct`, assinaturas de `fn` e blocos.
   - `textDocument/definition`: navega até declarações de `struct`, `fn`, blocos e `vars`, inclusive entre múltiplos arquivos importados.
-  - `textDocument/completion`: autocomplete contextual para os 10 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`), campos de `struct` após `.` e símbolos no escopo.
+  - `textDocument/completion`: autocomplete contextual para os 11 módulos da stdlib após `:` (`console:`, `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:`, `http:`, `dom:`), campos de `struct` após `.` e símbolos no escopo.
   - `textDocument/formatting`: delega diretamente para `trix::formatter::format_source`.
 
 ### 9.5 Casca Desktop Nativa (`trix-desktop`) (`v1.5.0`)

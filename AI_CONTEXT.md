@@ -1,14 +1,14 @@
-# Contexto do Projeto — Trix (`.txr`) v1.5.0
+# Contexto do Projeto — Trix (`.txr`) v1.6.0
 
 Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que continuar o desenvolvimento da linguagem **Trix** em outro PC.
 
-> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.5.0` (regras, precedência, stdlib, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
+> **Fonte da verdade da gramática e semântica:** leia sempre [SPEC.md](./SPEC.md) antes de alterar lexer, parser, semântica ou codegen. Para consulta rápida completa da `v1.6.0` (regras, precedência, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e armadilhas), use [docs/REFERENCE.md](./docs/REFERENCE.md).
 
 ---
 
 ## 1. Visão Geral
 
-- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.5.0`
+- **Linguagem:** Trix (extensão `.txr`), versão atual `v1.6.0`
 - **Compilador & Workspace:** Cargo workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop"]`, Rust `edition = "2021"`). O compilador `trix` na raiz mantém **zero dependências externas**; o servidor LSP oficial reside isolado em `crates/trix-lsp` (`lsp-server` + `lsp-types`) e a casca desktop nativa WebView reside isolada em `crates/trix-desktop` (`tao` + `wry` + `serde` + `serde_json`).
 - **Alvo de transpilação:** JavaScript ESModules (`.mjs`) para Node.js / Bun / navegador
 - **Objetivos de design:**
@@ -18,10 +18,10 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
   - Funções puras tipadas (`fn`/`return`) síncronas com recursão direta/indireta e checagem de retorno garantido.
   - Coleções tipadas recursivas (`list<T>` multidimensional, `map<K, V>` com chaves primitivas `num|text|char|bool`), módulos nativos síncronos `list:` e `map:` (com suporte a caminhos mutáveis encadeados) e iteração `for (item in lista)` com `RangeError` explícito em runtime.
   - Registros tipados (`struct`), construtores nomeados (`Nome(campo = val)`) e padrão (`Nome()`), acesso/escrita encadeada de campos (`.`) e `list<Struct>`.
-  - Biblioteca padrão (Stdlib) tipada: `math:`, `text:`, `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `convert:` (`toText`/`toNum`/`toBool`, puro e síncrono), além dos impuros `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`).
+  - Biblioteca padrão (Stdlib) tipada (11 módulos): `math:`, `text:`, `json:` (síncronos e puros, sem `any`, com validação recursiva de schema em `json:parse`) e `convert:` (`toText`/`toNum`/`toBool`, puro e síncrono), além dos impuros `console:`, `file:` (assíncrono sobre `node:fs/promises` com `AbortController`), `time:` (`time:now()` síncrono/impuro e `time:sleep(ms)` assíncrono com `clearTimeout` no `abort`), `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo com `AbortController`) e **`dom:`** (12 ações para HTML, CSS, inputs, classes e eventos `waitEvent`/`waitClick` com `AbortController`, exclusivo de `--target=web`).
   - Módulos e múltiplos arquivos (`import`) com grafo transitivo/diamante deduplicado, `SourceMap` multi-arquivo, diagnósticos estruturados (`E001`–`E039` + `hint:` cirúrgicos) e emissão em bundle único `.mjs` com **tree-shaking do runtime** e alvos `Target::Node` / `Target::Web` (`--target=web`).
   - Tratamento de erros tipado (`try`/`catch`/`throw`) em blocos e funções puras `fn`, com integração cooperativa ao `AbortController`.
-  - CLI oficial completa (`build`, `run`, `dev`, `lsp`, `desktop`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--target=node|--target=web`, `--port`, `--title`, `--width`, `--height`, `--version`, `--help`), casca desktop nativa WebView `trix-desktop` (`crates/trix-desktop/` com protocolo `trix://` e IPC `window.trixDesktop`), servidor LSP `trix-lsp` (`crates/trix-lsp/`), servidor dev com live reload via SSE (`src/dev_server.rs`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.4.0` com cliente LSP zero-dep (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
+  - CLI oficial completa (`build`, `run`, `dev`, `lsp`, `desktop`, `check`, `check --json`, `fmt` in-place/`--check`/`--stdin`, `--target=node|--target=web`, `--port`, `--title`, `--width`, `--height`, `--version`, `--help`), casca desktop nativa WebView `trix-desktop` (`crates/trix-desktop/` com protocolo `trix://` e IPC `window.trixDesktop`), servidor LSP `trix-lsp` (`crates/trix-lsp/`), servidor dev com live reload via SSE (`src/dev_server.rs`), formatador determinístico/idempotente (`src/formatter.rs`), extensão VS Code `1.6.0` com cliente LSP zero-dep (`editors/vscode/`) e CI GitHub Actions (`.github/workflows/ci.yml`).
   - Zero ambiguidade semântica para IAs e interoperabilidade direta com o ecossistema JS.
 
 ---
@@ -30,8 +30,8 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
 
 - Pipeline completo implementado e funcionando ponta a ponta:
   `Loader (import graph + SourceMap) -> Lexer -> Parser (AST) -> Análise Semântica (símbolos, tipos, pureza, retorno garantido, regras e ciclos em let) -> Codegen JS ESModule (bundle único .mjs)`
-- **`cargo test --workspace`:** **187/187 testes passando**, **0 erros**, **0 warnings**:
-  - Crate `trix` (**159/159 ok**):
+- **`cargo test --workspace`:** **198/198 testes passando**, **0 erros**, **0 warnings**:
+  - Crate `trix` (**166/166 ok**):
     - `src/dev_server.rs` (`dev_server::tests`): **6/6 ok**
     - `src/diagnostics.rs` (`diagnostics::tests`): **5/5 ok**
     - `src/formatter.rs` (`formatter::tests`): **11/11 ok**
@@ -45,14 +45,17 @@ Este arquivo existe para dar contexto imediato a qualquer IA (ou pessoa) que con
     - `tests/convert_tests.rs`: **3/3 ok**
     - `tests/map_and_nested_tests.rs`: **7/7 ok**
     - `tests/v13_target_dev_tests.rs`: **7/7 ok**
-  - Crate `trix-lsp` (**17/17 ok**):
+    - `tests/v16_dom_tests.rs`: **7/7 ok**
+  - Crate `trix-lsp` (**19/19 ok**):
     - `crates/trix-lsp/src/position.rs` (`position::tests`): **5/5 ok**
-    - `crates/trix-lsp/src/analysis.rs` (`analysis::tests`): **4/4 ok**
-    - `crates/trix-lsp/tests/lsp_integration_tests.rs`: **8/8 ok** (JSON-RPC 2.0 real via `stdio`)
-  - Crate `trix-desktop` (**11/11 ok**):
-    - `crates/trix-desktop/src/compiler.rs`: **2/2 ok**
-    - `crates/trix-desktop/src/ipc.rs`: **4/4 ok**
-    - `crates/trix-desktop/src/protocol.rs`: **5/5 ok**
+    - `crates/trix-lsp/src/analysis.rs` (`analysis::tests`): **5/5 ok**
+    - `crates/trix-lsp/tests/lsp_integration_tests.rs`: **9/9 ok** (JSON-RPC 2.0 real via `stdio`)
+  - Crate `trix-desktop` (**13/13 ok**):
+    - `crates/trix-desktop/src/compiler.rs`, `ipc.rs`, `protocol.rs`: **13/13 ok**
+- **Recursos `v1.6.0` implementados e validados:**
+  - **Módulo nativo `dom:` (`src/semantic/type_checker.rs`, `src/codegen/javascript.rs`):** 12 ações tipadas (`setHtml`, `setText`, `appendHtml`, `appendCss` com dedup de `<style>`, `setCss` por chave `data-trix-css`, `remove`, `value`, `setValue`, `addClass`, `removeClass`, `waitEvent` e `waitClick` canceláveis via `AbortController`), interpolação seletiva, pureza `E034`, validação de alvo `E039` em `--target=node` e tree-shaking (`RuntimeUsage::uses_dom`).
+  - **Showcase de Modal Nativo (`examples/modal_demo/`):** `index.html` mínimo + `app.txr` construindo toda a UI, CSS, tema dinâmico e modal `modalConfirmacao` 100% em Trix.
+  - **`trix-lsp` + Extensão VS Code `1.6.0`:** 11 módulos na stdlib (`dom:` em `completion` e `hover`), auto-detecção de `Target::Web` em `trix-lsp` (zero falso-positivo `E039`) e grammar/autocomplete da extensão VS Code atualizados.
 - **Recursos `v1.5.0` implementados e validados:**
   - **Casca Desktop Nativa `trix-desktop` (`crates/trix-desktop/`):** membro isolado do Cargo workspace (`tao` + `wry` + `serde` + `serde_json`, mantendo `trix` raiz zero-dep), compilação automática `--target=web` via lib `trix`, custom protocol `trix://localhost/...` (zero portas TCP, MIME types, proteção path traversal `403`) e ponte IPC `window.trixDesktop` (`setTitle`, `close`, `storageSave`, `storageLoad` com sanitização estrita de chave).
   - **Subcomando `trix desktop` (`src/main.rs`):** delega para `trix-desktop` ao lado do binário `trix` ou no `PATH` (helper unificado `run_companion_binary` com `trix lsp`).
@@ -135,16 +138,16 @@ trix/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml             # Pipeline CI GitHub Actions (Rust stable + Node 22, -D warnings, VS Code check, demos)
-├── Cargo.toml                 # Cargo workspace (`trix` v1.5.0 zero-dep na raiz + membros `crates/trix-lsp`, `crates/trix-desktop`)
-├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.5.0) em Keep a Changelog
-├── README.md                  # Apresentação, instalação, CLI completa (`desktop`, `lsp`, `dev`, `--target=web`), extensão VS Code e exemplos
-├── SPEC.md                    # Especificação oficial da linguagem v1.5.0
+├── Cargo.toml                 # Cargo workspace (`trix` v1.6.0 zero-dep na raiz + membros `crates/trix-lsp`, `crates/trix-desktop`)
+├── CHANGELOG.md               # Histórico completo de versões (v0.3.0 até v1.6.0) em Keep a Changelog
+├── README.md                  # Apresentação, instalação, CLI completa (`desktop`, `lsp`, `dev`, `--target=web`), `dom:`, extensão VS Code e exemplos
+├── SPEC.md                    # Especificação oficial da linguagem v1.6.0
 ├── AI_CONTEXT.md              # Este arquivo de handoff para próximas IAs
 ├── crates/
 │   ├── trix-lsp/              # Servidor LSP oficial (`lsp-server` + `lsp-types`, diagnósticos em memória, hover, definition, completion, formatting, UTF-16)
 │   └── trix-desktop/          # Casca desktop nativa WebView (`tao` + `wry`, protocolo `trix://`, ponte IPC `window.trixDesktop`)
 ├── editors/
-│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.4.0, zero deps npm: cliente LSP JSON-RPC 2.0 + fallback `check --json`, grammar, snippets)
+│   └── vscode/                # Extensão oficial VS Code (`trix-lang` 1.6.0, zero deps npm: cliente LSP JSON-RPC 2.0 + fallback `check --json`, grammar, snippets)
 ├── examples/
 │   ├── calc.txr               # Exemplo completo (divisão, condição distribuída, kill, readKey)
 │   ├── v02_demo.txr           # Demo v0.2 (not, %, while, for, break/continue, parâmetros e vars local)
@@ -159,6 +162,7 @@ trix/
 │   ├── v12_demo.txr           # Demo v1.2 (map<K, V>, módulo map:, list<list<num>>, json: com map<text, V>, fn, let e RangeError)
 │   ├── web_demo/              # Showcase Web 100% Browser v1.3.0 (app.txr + index.html, sem server.mjs, --target=web + trix dev)
 │   ├── desktop_demo/          # Showcase Desktop Nativo v1.5.0 (app.txr + index.html, trix desktop + protocolo trix:// + window.trixDesktop)
+│   ├── modal_demo/            # Showcase de Modal Nativo v1.6.0 (app.txr + index.html mínimo, 100% UI/CSS/eventos via módulo dom:)
 │   └── task_manager/          # App CLI multi-arquivo (models.txr, storage.txr, main.txr — else if, list:removeAt, escopo fn pura e JSON)
 ├── dist/
 │   └── calc.mjs               # Saída JS ESModule gerada pelo compilador
@@ -191,7 +195,8 @@ trix/
     ├── diagnostics_v11_tests.rs # 5 testes de integração para códigos `E0xx`, hints cirúrgicos e `trix check --json`
     ├── convert_tests.rs       # 3 testes de integração para semântica, codegen e execução no Node.js de `convert:`
     ├── map_and_nested_tests.rs # 7 testes de integração para `map<K, V>`, `map:`, `list<list<T>>`, JSON e CLI `--json`
-    └── v13_target_dev_tests.rs # 7 testes de integração para tree-shaking, `--target=web` (ESM + E039) e `trix dev` E2E
+    ├── v13_target_dev_tests.rs # 7 testes de integração para tree-shaking, `--target=web` (ESM + E039) e `trix dev` E2E
+    └── v16_dom_tests.rs       # 7 testes de integração para módulo nativo `dom:` (tipagem, E034, E039, tree-shaking e mock DOM no Node.js)
 ```
 
 > **Nota de transferência:** ao copiar esta pasta para outro PC, **não é necessário copiar `target/`** (o Cargo recria tudo automaticamente).
@@ -324,7 +329,8 @@ Todos os débitos técnicos da `v0.1` foram resolvidos em 25/12/2026:
 | **v1.3.0** | Tree-shaking do runtime JS, `--target=web` (zero `node:*`, exports ESM, diagnóstico `E039`), servidor `trix dev` com SSE live reload e `examples/web_demo/` | **Concluída** |
 | **v1.4.0** | Cargo workspace (`trix` raiz zero-dep), servidor LSP `trix-lsp` (`lsp-server`/`lsp-types`, `trix lsp`) e cliente LSP zero-dep na extensão VS Code `1.4.0` | **Concluída** |
 | **v1.5.0** | Casca desktop nativa WebView `trix-desktop` (`tao` + `wry`, protocolo `trix://`, ponte IPC `window.trixDesktop`), `trix desktop` e `examples/desktop_demo/` | **Concluída** |
-| **v1.6+** | Interop JS/npm tipada, source maps JS e empacotamento nativo (`.AppImage`/`.msi`/`.dmg`) | **Próximos passos** |
+| **v1.6.0** | Módulo nativo `dom:` (12 ações de HTML, CSS e eventos canceláveis em `--target=web`), `examples/modal_demo/`, `trix-lsp` (11 módulos + auto-detecção de target) e VS Code `1.6.0` | **Concluída** |
+| **v1.7+** | Interop JS/npm tipada, source maps JS e empacotamento nativo (`.AppImage`/`.msi`/`.dmg`) | **Próximos passos** |
 
 ---
 

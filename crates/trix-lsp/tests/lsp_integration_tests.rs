@@ -713,3 +713,107 @@ main(
 
     lsp.shutdown_and_exit();
 }
+
+#[test]
+fn dom_module_completion_hover_and_zero_false_positive_e039() {
+    let dir = TempDir::new("dom_lsp");
+    let dom_src = "\
+vars(
+  text: choice
+)
+
+main(
+  dom:appendCss('.box { color: #E63946; }')
+  attribute:choice = dom:waitClick(['#btn-ok', '#btn-cancel'])
+)
+
+load:main()
+";
+    let (_, uri) = dir.write("app.txr", dom_src);
+
+    let mut lsp = LspHarness::spawn();
+    lsp.initialize(dir.path());
+    lsp.did_open(&uri, 1, dom_src);
+
+    // 1. Hover on `dom:appendCss`
+    let append_css_off = dom_src.find("appendCss").unwrap();
+    let (line, ch) = utf16_pos(dom_src, append_css_off);
+    let (resp, notifs) = lsp.send_request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    // Ensure no E039 false positive was published for dom: file without file:/console:read*
+    for n in &notifs {
+        if n.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics") {
+            let diags = n["params"]["diagnostics"].as_array().expect("diagnostics");
+            assert!(
+                diags.is_empty(),
+                "expected zero diagnostics (no E039 false positive) for dom: file, got: {diags:?}"
+            );
+        }
+    }
+    let hover_css = resp["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_css.contains("dom:appendCss"),
+        "expected hover for dom:appendCss, got: {hover_css}"
+    );
+
+    // 2. Hover on `dom:waitClick`
+    let wait_click_off = dom_src.find("waitClick").unwrap();
+    let (line, ch) = utf16_pos(dom_src, wait_click_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let hover_click = resp["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_click.contains("dom:waitClick"),
+        "expected hover for dom:waitClick, got: {hover_click}"
+    );
+
+    // 3. Completion after `dom:`
+    let comp_src = "main(\n  dom:\n)\n";
+    lsp.did_change(&uri, 2, comp_src);
+    let comp_off = comp_src.find("dom:").unwrap() + "dom:".len();
+    let (line, ch) = utf16_pos(comp_src, comp_off);
+    let (resp, _) = lsp.send_request(
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": uri.to_string() },
+            "position": { "line": line, "character": ch }
+        }),
+    );
+    let labels: Vec<&str> = resp["result"]
+        .as_array()
+        .expect("completion array")
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    for expected in [
+        "setHtml",
+        "setText",
+        "appendHtml",
+        "appendCss",
+        "setCss",
+        "remove",
+        "value",
+        "setValue",
+        "addClass",
+        "removeClass",
+        "waitEvent",
+        "waitClick",
+    ] {
+        assert!(
+            labels.contains(&expected),
+            "expected dom:{expected} in completion, got: {labels:?}"
+        );
+    }
+
+    lsp.shutdown_and_exit();
+}

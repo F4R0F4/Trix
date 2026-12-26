@@ -388,6 +388,84 @@ pub const STDLIB_MODULES: &[StdlibModule] = &[
             },
         ],
     },
+    StdlibModule {
+        name: "dom",
+        doc: "Manipulação de DOM, CSS e eventos no navegador/WebView (impuro; exclusivo de `--target=web` / `trix-desktop`).",
+        actions: &[
+            StdlibAction {
+                name: "setHtml",
+                signature: "dom:setHtml(selector: text, html: text) -> void",
+                snippet: "setHtml(${1:selector}, ${2:html})",
+                doc: "Define `innerHTML` do primeiro elemento que casa com `selector` (aceita interpolação; proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "setText",
+                signature: "dom:setText(selector: text, value: text) -> void",
+                snippet: "setText(${1:selector}, ${2:value})",
+                doc: "Define `textContent` do elemento (seguro contra XSS; aceita interpolação; proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "appendHtml",
+                signature: "dom:appendHtml(selector: text, html: text) -> void",
+                snippet: "appendHtml(${1:selector}, ${2:html})",
+                doc: "Insere HTML no fim do elemento via `insertAdjacentHTML('beforeend', ...)` (aceita interpolação; proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "appendCss",
+                signature: "dom:appendCss(css: text) -> void",
+                snippet: "appendCss(${1:css})",
+                doc: "Injeta `<style>` em `document.head` com deduplicação automática por conteúdo (aceita interpolação; proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "setCss",
+                signature: "dom:setCss(id: text, css: text) -> void",
+                snippet: "setCss(${1:id}, ${2:css})",
+                doc: "Cria ou atualiza `<style data-trix-css=\"<id>\">` em `document.head` (aceita interpolação; proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "remove",
+                signature: "dom:remove(selector: text) -> void",
+                snippet: "remove(${1:selector})",
+                doc: "Remove o primeiro elemento que casa com `selector`, se existir (proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "value",
+                signature: "dom:value(selector: text) -> text",
+                snippet: "value(${1:selector})",
+                doc: "Lê `.value` de `<input>`, `<select>` ou `<textarea>` (`\"\"` se ausente). Síncrono e impuro.",
+            },
+            StdlibAction {
+                name: "setValue",
+                signature: "dom:setValue(selector: text, value: text) -> void",
+                snippet: "setValue(${1:selector}, ${2:value})",
+                doc: "Escreve `.value` no elemento encontrado (proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "addClass",
+                signature: "dom:addClass(selector: text, cls: text) -> void",
+                snippet: "addClass(${1:selector}, ${2:cls})",
+                doc: "Adiciona a classe CSS `cls` via `classList.add(cls)` (proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "removeClass",
+                signature: "dom:removeClass(selector: text, cls: text) -> void",
+                snippet: "removeClass(${1:selector}, ${2:cls})",
+                doc: "Remove a classe CSS `cls` via `classList.remove(cls)` (proibido em expressão, `fn` e `let`).",
+            },
+            StdlibAction {
+                name: "waitEvent",
+                signature: "dom:waitEvent(selector: text, event: text) -> text",
+                snippet: "waitEvent(${1:selector}, ${2:event})",
+                doc: "Aguarda o próximo evento `event` em `selector` e retorna `selector` (ou `\"\"` se ausente/abortado). Assíncrono, cancelável via `kill:`.",
+            },
+            StdlibAction {
+                name: "waitClick",
+                signature: "dom:waitClick(selectors: list<text>) -> text",
+                snippet: "waitClick(${1:selectors})",
+                doc: "Aguarda o primeiro clique em qualquer seletor da lista e retorna o seletor clicado (ou `\"\"` se abortado). Assíncrono, cancelável via `kill:`.",
+            },
+        ],
+    },
 ];
 
 pub fn find_module(name: &str) -> Option<&'static StdlibModule> {

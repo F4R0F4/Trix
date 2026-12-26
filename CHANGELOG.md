@@ -4,6 +4,28 @@ Todas as mudanças notáveis da linguagem **Trix** são documentadas neste arqui
 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e este projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.6.0] - 2026-12-25
+
+### Adicionado
+- **Módulo nativo `dom:` na Stdlib (`src/semantic/type_checker.rs`, `src/codegen/javascript.rs`, `SPEC.md`):**
+  - 12 ações tipadas para manipulação nativa de HTML, CSS e eventos em `--target=web` (`trix dev` e `trix desktop`):
+    - **Síncronas `void`** (rejeitadas em expressão com `E031`): `dom:setHtml(sel, html)`, `dom:setText(sel, val)`, `dom:appendHtml(sel, html)`, `dom:appendCss(css)` (deduplicação automática de `<style>` no `<head>`), `dom:setCss(id, css)` (criação/atualização de `<style data-trix-css="...">`), `dom:remove(sel)`, `dom:setValue(sel, val)`, `dom:addClass(sel, cls)` e `dom:removeClass(sel, cls)`.
+    - **Síncrona com retorno:** `dom:value(sel) -> text`.
+    - **Assíncronas canceláveis via `AbortController`:** `dom:waitEvent(sel, ev) -> text` e `dom:waitClick(selectors: list<text>) -> text` (com limpeza automática de listeners via `AbortController` interno e integração nativa com `kill:`).
+  - Interpolação de strings (`CallArg::Interpolated`) aceita nos argumentos de conteúdo/CSS de `setHtml`, `setText`, `appendHtml`, `appendCss` e `setCss`, rejeitada nos demais argumentos (`E037`).
+  - Checagem de pureza `E034` (`dom:` proibido em `fn` pura e em fórmulas `let`) e validação bidirecional de alvo **`E039`** (`dom:*` rejeitado em `--target=node` com `hint:` orientando `--target=web`).
+  - **Tree-shaking estrito (`RuntimeUsage::uses_dom`):** o helper `_dom` só é emitido quando `dom:` aparece na AST, mantendo zero imports `node:*`.
+- **Showcase de Modal Nativo (`examples/modal_demo/`):**
+  - `examples/modal_demo/index.html` mínimo (`color-scheme: dark`, `<div id="app"></div>` e `<script type="module" src="./dist/app.mjs"></script>`) + `examples/modal_demo/app.txr` construindo toda a interface, CSS base (`dom:appendCss`), tema dinâmico (`dom:setCss('accent', ...)` alternando `#E63946` ↔ `#06b6d4`), modal (`modalConfirmacao` com `dom:appendHtml`, `dom:waitClick`, `dom:remove` e `kill:modalConfirmacao()`) e loop de interação 100% em Trix.
+- **LSP `trix-lsp` e Extensão VS Code `1.6.0` (`crates/trix-lsp/`, `editors/vscode/`):**
+  - Catálogo da stdlib ampliado para **11 módulos** (incluindo todas as 12 ações de `dom:` com assinaturas, snippets e docs em `completion` e `hover`).
+  - Auto-detecção de alvo em `trix-lsp` (`detect_analysis_target`): arquivos usando `dom:*` sem `file:*`/`console:read*` são analisados automaticamente como `Target::Web`, evitando falso-positivo `E039`.
+  - Extensão VS Code `1.6.0`: grammar TextMate atualizada com `dom` em `#module-calls` e autocomplete local/LSP com todas as 12 ações de `dom:`.
+- **Testes e documentação:**
+  - Nova suíte `tests/v16_dom_tests.rs` (7 testes cobrindo tipagem das 12 ações, interpolações, `E031`, pureza `E034`, alvo `E039` via API e `check --json`, tree-shaking e execução real no Node.js com mock DOM incluindo dedup de CSS, `setCss`, `waitClick`/`waitEvent` e cancelamento via `kill:`).
+  - Novos testes em `crates/trix-lsp` (`dom_hover_and_target_auto_detection` e `dom_module_completion_hover_and_zero_false_positive_e039`) — total do workspace: **198/198 testes** (`trix`: 166, `trix-lsp`: 19, `trix-desktop`: 13) com `RUSTFLAGS="-D warnings"`.
+  - Versão alinhada para `1.6.0` em todas as crates do workspace (`trix`, `trix-lsp`, `trix-desktop`), extensão VS Code (`1.6.0`) e documentação (`SPEC.md`, `docs/REFERENCE.md`, `README.md`, `AI_CONTEXT.md`).
+
 ## [1.5.0] - 2026-12-25
 
 ### Adicionado

@@ -46,7 +46,7 @@
           }
         },
         {
-          "match": "\\b(console|list|map|math|text|json|convert|file|time|http)(:)([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(console|list|map|math|text|json|convert|file|time|http|dom)(:)([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "support.module.trix" },
             "2": { "name": "punctuation.separator.colon.trix" },

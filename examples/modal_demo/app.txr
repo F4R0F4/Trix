@@ -1,0 +1,67 @@
+<> Showcase de Modal Nativo (dom:) — Trix v1.6.0 (trix dev & trix desktop)
+
+vars(
+  num: confirmed, cancelled
+  bool: cyanAccent
+  text: lastChoice
+)
+
+modalConfirmacao(text: msg)(
+  vars(
+    text: choice
+  )
+  dom:appendCss('.trix-modal-bg{position:fixed;inset:0;background:rgba(9,9,11,0.76);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9999;}.trix-modal-card{width:100%;max-width:420px;background:#27272a;border:1px solid #3f3f46;border-radius:14px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.55);color:#f4f4f5;}.trix-modal-title{margin:0 0 8px;font-size:1.15rem;font-weight:700;}.trix-modal-msg{margin:0 0 20px;color:#d4d4d8;line-height:1.5;}.trix-modal-actions{display:flex;justify-content:flex-end;gap:10px;}')
+  dom:appendHtml('body', '<div id="modal-bg" class="trix-modal-bg"><div class="trix-modal-card"><h2 class="trix-modal-title">Confirmar ação</h2><p class="trix-modal-msg">' msg '</p><div class="trix-modal-actions"><button id="btn-cancel" class="btn btn-ghost">Cancelar</button><button id="btn-ok" class="btn btn-accent">Confirmar</button></div></div></div>')
+  attribute:choice = dom:waitClick(['#btn-ok', '#btn-cancel'])
+  dom:remove('#modal-bg')
+  if choice == '#btn-ok' then
+    attribute:confirmed = confirmed + 1
+    attribute:lastChoice = 'Confirmado pelo usuário'
+  else
+    attribute:cancelled = cancelled + 1
+    attribute:lastChoice = 'Cancelado pelo usuário'
+  end
+  kill:modalConfirmacao()
+)
+
+applyAccent(
+  if cyanAccent then
+    dom:setCss('accent', ':root{--accent:#06b6d4;--accent-hover:#22d3ee;--accent-soft:rgba(6,182,212,0.16);}')
+    dom:setText('#theme-label', 'Destaque: Ciano (#06b6d4)')
+  else
+    dom:setCss('accent', ':root{--accent:#E63946;--accent-hover:#ff4d5a;--accent-soft:rgba(230,57,70,0.16);}')
+    dom:setText('#theme-label', 'Destaque: Trix Red (#E63946)')
+  end
+)
+
+renderStatus(
+  dom:setText('#count-ok', '' confirmed)
+  dom:setText('#count-cancel', '' cancelled)
+  dom:setText('#status-msg', 'Último resultado: ' lastChoice)
+)
+
+main(
+  vars(
+    text: action
+  )
+  attribute:lastChoice = 'Aguardando interação...'
+  dom:appendCss('*{box-sizing:border-box;}body{margin:0;min-height:100vh;background:#18181b;color:#f4f4f5;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center;padding:24px;}.shell{width:100%;max-width:560px;background:#202024;border:1px solid #323238;border-radius:16px;padding:28px;display:grid;gap:20px;box-shadow:0 20px 50px rgba(0,0,0,0.35);}.head{display:flex;align-items:center;gap:14px;}.badge{width:44px;height:44px;border-radius:12px;background:var(--accent,#E63946);color:#fff;font-weight:800;display:grid;place-items:center;transition:background .18s ease;}.head h1{margin:0;font-size:1.3rem;}.head p{margin:4px 0 0;color:#a1a1aa;font-size:.9rem;}.kpis{display:grid;grid-template-columns:1fr 1fr;gap:12px;}.kpi{background:#18181b;border:1px solid #2e2e34;border-radius:12px;padding:14px 16px;}.kpi-label{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:#a1a1aa;}.kpi-val{margin-top:6px;font-size:1.6rem;font-weight:700;color:var(--accent,#E63946);}.bar{background:var(--accent-soft,rgba(230,57,70,0.16));border:1px solid var(--accent,#E63946);border-radius:10px;padding:12px 14px;font-size:.92rem;color:#f4f4f5;}.actions{display:flex;gap:10px;flex-wrap:wrap;}.btn{border:0;border-radius:10px;padding:10px 16px;font-weight:600;font-size:.92rem;cursor:pointer;transition:background .15s ease,border-color .15s ease;}.btn-accent{background:var(--accent,#E63946);color:#fff;}.btn-accent:hover{background:var(--accent-hover,#ff4d5a);}.btn-ghost{background:#27272a;color:#f4f4f5;border:1px solid #3f3f46;}.btn-ghost:hover{border-color:var(--accent,#E63946);}.meta{color:#a1a1aa;font-size:.82rem;}')
+  dom:setHtml('#app', '<main class="shell"><header class="head"><div class="badge">TX</div><div><h1>Trix Modal Nativo</h1><p>100% construído em <code>app.txr</code> usando <code>dom:</code> (HTML, CSS e eventos)</p></div></header><section class="kpis"><div class="kpi"><div class="kpi-label">Confirmados</div><div class="kpi-val" id="count-ok">0</div></div><div class="kpi"><div class="kpi-label">Cancelados</div><div class="kpi-val" id="count-cancel">0</div></div></section><div class="bar" id="status-msg"></div><div class="actions"><button id="btn-open-modal" class="btn btn-accent">Abrir Modal</button><button id="btn-theme" class="btn btn-ghost">Alternar Destaque</button></div><div class="meta" id="theme-label"></div></main>')
+  load:applyAccent()
+  load:renderStatus()
+
+  while (true) (
+    attribute:action = dom:waitClick(['#btn-open-modal', '#btn-theme'])
+    if action == '#btn-open-modal' then
+      load:modalConfirmacao(text:join(['Deseja confirmar a ação #', convert:toText(confirmed + cancelled + 1), ' usando dom:waitClick?'], ''))
+      load:renderStatus()
+    else if action == '#btn-theme' then
+      attribute:cyanAccent = not cyanAccent
+      load:applyAccent()
+    else
+      break
+    end
+  )
+)
+
+load:main()

@@ -257,6 +257,7 @@ struct RuntimeUsage {
     uses_file: bool,
     uses_time: bool,
     uses_http: bool,
+    uses_dom: bool,
     has_entry_stmts: bool,
 }
 
@@ -333,6 +334,7 @@ impl RuntimeUsage {
             ("file", _) => self.uses_file = true,
             ("time", _) => self.uses_time = true,
             ("http", _) => self.uses_http = true,
+            ("dom", _) => self.uses_dom = true,
             _ => {}
         }
     }
@@ -566,6 +568,9 @@ fn emit_runtime(usage: &RuntimeUsage, target: crate::Target) -> String {
     if usage.uses_http {
         parts.push(RUNTIME_HTTP_JS.to_string());
     }
+    if usage.uses_dom {
+        parts.push(RUNTIME_DOM_JS.to_string());
+    }
 
     if parts.is_empty() {
         String::new()
@@ -622,6 +627,7 @@ fn var_ref(name: &str, locals: &HashSet<String>) -> String {
 fn is_sync_call(module: &str, action: &str) -> bool {
     matches!(module, "list" | "map" | "math" | "text" | "json" | "convert")
         || (module == "time" && action == "now")
+        || (module == "dom" && !matches!(action, "waitEvent" | "waitClick"))
 }
 
 fn is_abortable_call(module: &str, action: &str) -> bool {
@@ -633,6 +639,7 @@ fn is_abortable_call(module: &str, action: &str) -> bool {
         || (module == "file" && matches!(action, "read" | "write" | "append" | "exists"))
         || (module == "time" && action == "sleep")
         || (module == "http" && matches!(action, "get" | "post" | "postJson"))
+        || (module == "dom" && matches!(action, "waitEvent" | "waitClick"))
 }
 
 fn condition_contains_call(cond: &Condition) -> bool {
@@ -1756,5 +1763,137 @@ const RUNTIME_HTTP_JS: &str = r#"const _http = {
       },
       signal,
     );
+  },
+};"#;
+
+const RUNTIME_DOM_JS: &str = r#"const _domCssSet = new Set();
+const _domCssMap = new Map();
+
+const _dom = {
+  setHtml(sel, html) {
+    const el = document.querySelector(String(sel));
+    if (el) el.innerHTML = String(html);
+  },
+  setText(sel, val) {
+    const el = document.querySelector(String(sel));
+    if (el) el.textContent = String(val);
+  },
+  appendHtml(sel, html) {
+    const el = document.querySelector(String(sel));
+    if (el) el.insertAdjacentHTML("beforeend", String(html));
+  },
+  appendCss(css) {
+    const text = String(css);
+    if (_domCssSet.has(text)) return;
+    _domCssSet.add(text);
+    const style = document.createElement("style");
+    style.textContent = text;
+    document.head.appendChild(style);
+  },
+  setCss(id, css) {
+    const key = String(id);
+    let style = _domCssMap.get(key);
+    if (!style) {
+      const safeKey =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(key)
+          : key.replace(/["\\]/g, "\\$&");
+      style = document.head.querySelector(`style[data-trix-css="${safeKey}"]`);
+      if (!style) {
+        style = document.createElement("style");
+        style.setAttribute("data-trix-css", key);
+        document.head.appendChild(style);
+      }
+      _domCssMap.set(key, style);
+    }
+    style.textContent = String(css);
+  },
+  remove(sel) {
+    const el = document.querySelector(String(sel));
+    if (el) el.remove();
+  },
+  value(sel) {
+    const el = document.querySelector(String(sel));
+    return el && "value" in el ? String(el.value ?? "") : "";
+  },
+  setValue(sel, val) {
+    const el = document.querySelector(String(sel));
+    if (el && "value" in el) el.value = String(val);
+  },
+  addClass(sel, cls) {
+    const el = document.querySelector(String(sel));
+    if (el) el.classList.add(String(cls));
+  },
+  removeClass(sel, cls) {
+    const el = document.querySelector(String(sel));
+    if (el) el.classList.remove(String(cls));
+  },
+  waitEvent(sel, ev, signal = null) {
+    if (signal?.aborted) return Promise.resolve("");
+    const selector = String(sel);
+    const el = document.querySelector(selector);
+    if (!el) return Promise.resolve("");
+    return new Promise((resolve) => {
+      const inner = new AbortController();
+      let done = false;
+      const cleanup = () => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        inner.abort();
+        cleanup();
+        resolve("");
+      };
+      const onEvent = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve(selector);
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      el.addEventListener(String(ev), onEvent, { signal: inner.signal, once: true });
+    });
+  },
+  waitClick(selectors, signal = null) {
+    if (signal?.aborted) return Promise.resolve("");
+    return new Promise((resolve) => {
+      const inner = new AbortController();
+      let done = false;
+      let attached = 0;
+      const cleanup = () => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        inner.abort();
+        cleanup();
+        resolve("");
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      for (const rawSel of selectors) {
+        const sel = String(rawSel);
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        attached += 1;
+        el.addEventListener(
+          "click",
+          () => {
+            if (done) return;
+            done = true;
+            inner.abort();
+            cleanup();
+            resolve(sel);
+          },
+          { signal: inner.signal, once: true },
+        );
+      }
+      if (attached === 0) {
+        cleanup();
+        resolve("");
+      }
+    });
   },
 };"#;

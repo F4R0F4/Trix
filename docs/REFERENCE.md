@@ -1,6 +1,6 @@
-# Trix `v1.5.0` — Referência Rápida da Linguagem
+# Trix `v1.6.0` — Referência Rápida da Linguagem
 
-Fonte da verdade: compilador Rust `v1.5.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
+Fonte da verdade: compilador Rust `v1.6.0` ([SPEC.md](../SPEC.md)). Sem `{}`, sem `;`, blocos com `(...)`.
 
 ---
 
@@ -18,10 +18,11 @@ Fonte da verdade: compilador Rust `v1.5.0` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 
 - **Comentários:** `<>` até o fim da linha (não existe comentário em bloco).
 - **Strings:** somente **aspas simples `'...'`**, sem `\n` literal. Escapes aceitos: `\n`, `\t`, `\'`, `\\`.
-- **Interpolação (somente em argumentos de `console:print` / `console:printLine`):**
+- **Interpolação (em `console:print` / `console:printLine` e nos argumentos de conteúdo/CSS de `dom:`):**
   - Junte 2+ partes adjacentes separadas por espaço: `'Total: ' total ' itens'`.
   - **Obrigatório usar parênteses** para expressões, chamadas de `fn` e acessos encadeados: `'Dobro: ' (v1 * 2)`, `'Badge: ' (format(x))`.
   - Módulos `list:`, `map:` e `text:` funcionam diretamente em interpolação (`'len=' list:len(xs)`, `'keys=' map:len(m)`).
+  - Em `dom:`, interpolação é aceita em `setHtml(sel, html)`, `setText(sel, val)`, `appendHtml(sel, html)`, `appendCss(css)` e `setCss(id, css)` (apenas no argumento de conteúdo/CSS; seletores, `id`, `event`, `cls`, `selectors` e `setValue` rejeitam interpolação com `E037`).
   - Um único argumento entre parênteses (ex.: `console:printLine((v1 * 2))`) é expressão, não interpolação.
 - **Números:** IEEE 754 `f64` (`0`, `42`, `3.14`). Rejeita `12.` e `12.34.56`; aceita `0..10` e `0.5..10.5`.
 - **Identificadores:** Unicode (`is_alphabetic() || '_'` seguido de `is_alphanumeric() || '_'`).
@@ -36,7 +37,7 @@ Fonte da verdade: compilador Rust `v1.5.0` ([SPEC.md](../SPEC.md)). Sem `{}`, se
 | Fluxo / Erros | `if`, `then`, `else`, `end`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `throw` |
 | Lógicos / Ciclo / Literais | `or`, `and`, `not`, `load`, `kill`, `true`, `false` |
 
-> `console`, `math`, `json`, `convert`, `file`, `time` e `http` são nomes de módulo (não reservados). `list`, `map` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
+> `console`, `math`, `json`, `convert`, `file`, `time`, `http` e `dom` são nomes de módulo (não reservados). `list`, `map` e `text` são reservadas e também aceitas como módulo quando seguidas de `:`.
 
 ---
 
@@ -118,7 +119,7 @@ let (list:len(items) = count)
 - Avaliada da esquerda para a direita quando `destino` é lido (getter JS em `state`).
 - **Alvo único e somente-leitura** (`attribute:` no alvo e dois `let` para o mesmo alvo dão erro).
 - **Escopo:** apenas no nível superior ou corpo direto de bloco. **Proibido** dentro de `if`/`else`, `while`/`for`, `try`/`catch` e `fn`.
-- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`) e `map:` (`set`, `remove`, `clear`).
+- **Somente globais e expressões puras/síncronas:** não pode apontar nem referenciar locais/parâmetros; proíbe `console:`, `file:`, `time:`, `http:`, `dom:` e mutadores de `list:` (`push`, `pop`, `removeAt`, `clear`) e `map:` (`set`, `remove`, `clear`).
 - **Detecção de ciclos (DFS 3-cores):** detecta ciclos diretos e indiretos, inclusive através de argumentos de `fn`, listas e campos de `struct`.
 
 ### Regras de Escopo e Shadowing (`v1.0.1`)
@@ -167,7 +168,7 @@ load:greet('Ana', 2) | kill:main()
 ```
 - `main(...)` é um bloco nomeado comum; o ponto de entrada é a instrução de topo `load:main()`.
 - `load:nome(args)`: idempotente por nome do bloco (`_active`). Chamadas recursivas diretas/indiretas para um bloco ativo são ignoradas.
-- `kill:nome()`: sem argumentos; aborta `_active.get("nome")?.abort()`. No bloco atual, retorna imediatamente; entre blocos, propaga `signal` para `console:read*`/`file:*`/`time:sleep`/`http:*` e verifica `if (_ctrl.signal.aborted) return;` após `await`, condições assíncronas de `if`/`while`, no topo de loops e no início do `catch`.
+- `kill:nome()`: sem argumentos; aborta `_active.get("nome")?.abort()`. No bloco atual, retorna imediatamente; entre blocos, propaga `signal` para `console:read*`/`file:*`/`time:sleep`/`http:*`/`dom:waitEvent`/`dom:waitClick` e verifica `if (_ctrl.signal.aborted) return;` após `await`, condições assíncronas de `if`/`while`, no topo de loops e no início do `catch`.
 - Pipe `|`: encadeia statements sequencialmente na mesma linha.
 
 ### Módulos Multi-Arquivo (`import`)
@@ -191,7 +192,7 @@ fn clamp(num: x, num: lo, num: hi) -> num (
 )
 ```
 - Aceita 0+ parâmetros tipados (`fn answer() -> num ( return 42 )`) e recursão direta/indireta.
-- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`map:`/`math:`/`text:`/`json:`/`convert:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
+- **Pureza estrita:** proibido ler/escrever globais, chamar `console:`/`file:`/`time:`/`http:`/`dom:`, usar `load:`/`kill:` ou declarar `let`. Permitido `list:`/`map:`/`math:`/`text:`/`json:`/`convert:`, `try`/`catch`/`throw`, loops e mutar apenas `vars(...)` locais da própria `fn`.
 - **Retorno garantido:** todo caminho deve terminar em `return <expr>` (tipo exato) ou `throw <text>`. `if`/`else if`/`else` e `try`/`catch` garantem retorno somente se todos os ramos garantirem. `while`/`for` são conservadores (não garantem retorno sozinhos).
 
 ### Condicionais (`if` / `else if` / `else` / `end`)
@@ -284,8 +285,20 @@ try (
 | `http:get(url)` | `(text)` | `text` | Async | Não / Não | `fetch` + `signal`; `Error` se `!res.ok` |
 | `http:post(url, body)` | `(text, text)` | `text` | Async | Não / Não | `text/plain; charset=utf-8`; `Error` se `!res.ok` |
 | `http:postJson(url, body)` | `(text, text)` | `text` | Async | Não / Não | `application/json`; `Error` se `!res.ok` |
+| `dom:setHtml(sel, html)` | `(text, text\|interp)` | void | Sync | Não / Não | Somente `--target=web` (`E039` em `node`); `el.innerHTML` |
+| `dom:setText(sel, val)` | `(text, text\|interp)` | void | Sync | Não / Não | Somente `--target=web`; `el.textContent` |
+| `dom:appendHtml(sel, html)` | `(text, text\|interp)` | void | Sync | Não / Não | Somente `--target=web`; `insertAdjacentHTML("beforeend", ...)` |
+| `dom:appendCss(css)` | `(text\|interp)` | void | Sync | Não / Não | Somente `--target=web`; injeta `<style>` deduplicado no `<head>` |
+| `dom:setCss(id, css)` | `(text, text\|interp)` | void | Sync | Não / Não | Somente `--target=web`; cria/atualiza `<style data-trix-css="...">` |
+| `dom:remove(sel)` | `(text)` | void | Sync | Não / Não | Somente `--target=web`; remove elemento se existir |
+| `dom:value(sel)` | `(text)` | `text` | Sync | Não / Não | Somente `--target=web`; lê `el.value` (`""` se ausente) |
+| `dom:setValue(sel, val)` | `(text, text)` | void | Sync | Não / Não | Somente `--target=web`; define `el.value` (sem interpolação) |
+| `dom:addClass(sel, cls)` | `(text, text)` | void | Sync | Não / Não | Somente `--target=web`; `el.classList.add` |
+| `dom:removeClass(sel, cls)` | `(text, text)` | void | Sync | Não / Não | Somente `--target=web`; `el.classList.remove` |
+| `dom:waitEvent(sel, ev)` | `(text, text)` | `text` | Async | Não / Não | Somente `--target=web`; aguarda evento com `AbortController` (`""` se ausente/abortado) |
+| `dom:waitClick(selectors)` | `(list<text>)` | `text` | Async | Não / Não | Somente `--target=web`; resolve 1º seletor clicado e limpa os demais listeners |
 
-> Módulos `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`).
+> Módulos `list:`, `map:`, `math:`, `text:`, `json:`, `convert:`, `file:`, `time:` e `http:` **rejeitam argumentos interpolados** (`CallArg::Interpolated`). Em `dom:`, apenas o argumento de conteúdo/CSS de `setHtml`, `setText`, `appendHtml`, `appendCss` e `setCss` aceita interpolação.
 
 ---
 
@@ -320,15 +333,16 @@ try (
     - `window.trixDesktop.close()` — fecha a janela e encerra o processo.
     - `await window.trixDesktop.storageSave(key, value)` — salva UTF-8 no diretório local de dados (`$XDG_DATA_HOME/trix-desktop` ou `$HOME/.local/share/trix-desktop`) com sanitização estrita de chave (`[A-Za-z0-9_-]`, máx. 64 chars).
     - `await window.trixDesktop.storageLoad(key)` — lê o valor salvo ou retorna `null` se ausente.
-- **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas e campos de `struct`), `go-to-definition` entre arquivos `.txr`, `completion` (`:` para stdlib e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
+- **Servidor LSP (`trix-lsp` / `trix lsp`):** comunica via JSON-RPC 2.0 sobre `stdio` oferecendo diagnósticos em memória (com overlays multi-arquivo, códigos `E0xx`, `hint:`, auto-detecção de `Target::Web` quando há `dom:*` sem `file:*`/`console:read*` e limpeza de diagnósticos obsoletos), `hover` (tipos, assinaturas, campos de `struct` e ações dos 11 módulos da stdlib incluindo `dom:`), `go-to-definition` entre arquivos `.txr`, `completion` (`:` para os 11 módulos da stdlib e `.` para campos de `struct`), `formatting` (delegado a `trix::formatter`) e mapeamento preciso UTF-8 ↔ UTF-16.
 - **Extensão VS Code (`editors/vscode/`):** cliente LSP JSON-RPC 2.0 zero-dep com configuração opcional `trix.lspPath` e fallback automático para `trix check --json` + `trix fmt --stdin` + autocomplete local embutido.
 
 ### Alvos de Compilação, Tree-Shaking e `trix dev` (`v1.3.0`)
 
-- **Tree-shaking do runtime:** o codegen analisa quais módulos (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`) e imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) são realmente usados e omite todo o resto. Um programa mínimo gera zero helpers e zero imports `node:*`.
-- **`--target=web`:**
-  - Proíbe estaticamente módulos exclusivos de Node.js (`file:*` e `console:read` / `readNum` / `readChar` / `readBool` / `readKey`) emitindo diagnóstico estruturado **`E039`** + `hint:` (em texto e em `check --json --target=web`).
-  - Emite zero `node:*`, substitui `console:print` / `console:printLine` por `console.log(...)` e exporta automaticamente a API ESM: `export const load = { ... }`, `export const kill = { ... }` e `export { state, _fn_nome as nome }`.
+- **Tree-shaking do runtime:** o codegen analisa quais módulos (`_console`, `_list`, `_map`, `_math`, `_text`, `_json`, `_convert`, `_file`, `_time`, `_http`, `_dom`) e imports `node:*` (`node:readline`, `node:process`, `node:fs/promises`) são realmente usados e omite todo o resto. Um programa mínimo gera zero helpers e zero imports `node:*`.
+- **`--target=web` vs `--target=node` (`E039`):**
+  - Em `--target=web`, módulos exclusivos de Node.js (`file:*` e `console:read*`) são rejeitados estaticamente com **`E039`** + `hint:`.
+  - Em `--target=node`, o módulo nativo de browser/WebView **`dom:*`** é rejeitado estaticamente com **`E039`** + `hint:` orientando `--target=web` / `trix dev` / `trix desktop`.
+  - Bundles `--target=web` emitem zero `node:*`, substituem `console:print` / `console:printLine` por `console.log(...)` e exportam automaticamente a API ESM: `export const load = { ... }`, `export const kill = { ... }` e `export { state, _fn_nome as nome }`.
 - **`trix dev <arquivo.txr> [--port <n>]`:** compila automaticamente com `--target=web` para `<dir>/dist/<stem>.mjs`, serve arquivos estáticos com proteção contra path traversal (`403 Forbidden`), injeta `<script>new EventSource('/__trix_events').onmessage = () => location.reload();</script>` em páginas `.html`, monitora alterações em `.txr` (incluindo imports) e `.html`/`.css` e permanece online exibindo diagnósticos no terminal quando há erro de compilação.
 
 ---
@@ -342,13 +356,13 @@ try (
 - **Chave de `map<K, V>` não primitiva** (`list`/`struct`/`map`) gera `E031`; em **`json:stringify`/`json:parse`**, apenas `map<text, V>` é aceito (`K != text` gera `E031`).
 - **`[]`, `map()` ou `json:parse(raw)` sem tipo esperado no contexto** gera erro semântico `E038`.
 - **`vars(...)` local ou `let` dentro de `if`/`while`/`for`/`try`/`catch`** é erro (`let` também é proibido em `fn`).
-- **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:` e `http:` são proibidos em `fn` e `let`.
+- **Ler/escrever `vars` globais dentro de `fn`** é erro de pureza; `console:`, `file:`, `time:`, `http:` e `dom:` são proibidos em `fn` e `let` (`E034`).
 - **Comparação encadeada** (`a < b < c`) é erro; `if x then ...` exige `x: bool` (sem *truthiness*).
 - **`attribute:` em parâmetro, `for`, `catch` ou alvo de `let`** é erro semântico.
 - **`import` dentro de bloco/`fn`** e **statements executáveis de topo em arquivo importado** são proibidos.
 - **Mutadores de `list:` e `map:`** não aceitam destino imutável nem interpolação; em `fn`, apenas `vars(...)` local.
 - **`+` não concatena `text` e não existe conversão implícita:** `'a' + 'b'` e `'x' + 1` são erro `E031` — use interpolação em `console:printLine('a' 'b')`, `text:join(['a', 'b'], '')` ou conversões explícitas `convert:toText` / `convert:toNum` / `convert:toBool`.
-- **`file:*` e `console:read*` em `--target=web`:** geram erro semântico **`E039`** (`hint:` orientando usar `--target=node` ou remover APIs exclusivas de terminal/filesystem).
+- **`file:*` / `console:read*` em `--target=web` e `dom:*` em `--target=node`:** geram erro semântico **`E039`** com `hint:` indicando o alvo compatível (`--target=node` vs `--target=web`).
 
 ---
 

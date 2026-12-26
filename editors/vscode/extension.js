@@ -342,6 +342,80 @@ const STDLIB_COMPLETIONS = {
       doc: "Requisição HTTP `POST` (`application/json`). Cancelável via `kill:`.",
     },
   ],
+  dom: [
+    {
+      label: "setHtml",
+      insert: "setHtml(${1:selector}, ${2:html})",
+      detail: "(text, text) -> void",
+      doc: "Define `innerHTML` do primeiro elemento que casa com `selector`. Aceita interpolação no HTML. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "setText",
+      insert: "setText(${1:selector}, ${2:value})",
+      detail: "(text, text) -> void",
+      doc: "Define `textContent` do elemento (seguro contra XSS). Aceita interpolação no valor. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "appendHtml",
+      insert: "appendHtml(${1:selector}, ${2:html})",
+      detail: "(text, text) -> void",
+      doc: "Insere HTML no fim do elemento via `insertAdjacentHTML('beforeend', ...)`. Aceita interpolação no HTML. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "appendCss",
+      insert: "appendCss(${1:css})",
+      detail: "(text) -> void",
+      doc: "Injeta `<style>` em `document.head` com deduplicação automática por conteúdo. Aceita interpolação. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "setCss",
+      insert: "setCss(${1:id}, ${2:css})",
+      detail: "(text, text) -> void",
+      doc: "Cria ou atualiza `<style data-trix-css=\"<id>\">` em `document.head`. Aceita interpolação no CSS. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "remove",
+      insert: "remove(${1:selector})",
+      detail: "(text) -> void",
+      doc: "Remove o elemento que casa com `selector`, se existir. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "value",
+      insert: "value(${1:selector})",
+      detail: "(text) -> text",
+      doc: "Lê `.value` de `<input>`, `<select>` ou `<textarea>` (`\"\"` se ausente). (Exclusivo `--target=web`; síncrono e impuro.)",
+    },
+    {
+      label: "setValue",
+      insert: "setValue(${1:selector}, ${2:value})",
+      detail: "(text, text) -> void",
+      doc: "Escreve `.value` no elemento encontrado. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "addClass",
+      insert: "addClass(${1:selector}, ${2:cls})",
+      detail: "(text, text) -> void",
+      doc: "Adiciona a classe CSS `cls` via `classList.add(cls)`. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "removeClass",
+      insert: "removeClass(${1:selector}, ${2:cls})",
+      detail: "(text, text) -> void",
+      doc: "Remove a classe CSS `cls` via `classList.remove(cls)`. (Exclusivo `--target=web`; impuro — proibido em expressão, `fn` e `let`.)",
+    },
+    {
+      label: "waitEvent",
+      insert: "waitEvent(${1:selector}, ${2:event})",
+      detail: "(text, text) -> text",
+      doc: "Aguarda o próximo evento `event` em `selector` e retorna `selector` (ou `\"\"` se ausente/abortado). Assíncrono, cancelável via `kill:`.",
+    },
+    {
+      label: "waitClick",
+      insert: "waitClick(${1:selectors})",
+      detail: "(list<text>) -> text",
+      doc: "Aguarda o primeiro clique em qualquer seletor da lista e retorna o seletor clicado (ou `\"\"` se abortado). Assíncrono, cancelável via `kill:`.",
+    },
+  ],
   attribute: [
     {
       label: "variavel = valor",
@@ -382,6 +456,7 @@ const STDLIB_MODULES = [
   "file",
   "time",
   "http",
+  "dom",
 ];
 
 let activeLspClient = null;

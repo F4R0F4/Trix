@@ -12,7 +12,8 @@ use lsp_types::{
 use trix::lexer::Span;
 use trix::loader::{load_program_with_overlays, SourceFile, SourceMap};
 use trix::parser::ast::{
-    BlockDef, Expr, ExprKind, FnDef, ForSource, Param, Program, Stmt, TopLevelItem, VarType,
+    AccessStep, BlockDef, CallArg, Condition, Expr, ExprKind, FnDef, ForSource, Param, Program,
+    Stmt, TopLevelItem, VarType,
 };
 use trix::semantic::symbols::{StructInfo, SymbolTable};
 use trix::Target;
@@ -292,7 +293,8 @@ impl AnalysisState {
                     }
                 }
 
-                if let Err(sem_errors) = trix::semantic::analyze_for_target(&program, Target::Node) {
+                let target = detect_analysis_target(&program);
+                if let Err(sem_errors) = trix::semantic::analyze_for_target(&program, target) {
                     for err in sem_errors {
                         let (uri, range) = match source_map.locate_span(err.span) {
                             Some((sf, local_span)) => {
@@ -881,6 +883,190 @@ fn markdown_hover(value: &str) -> Hover {
             value: value.to_string(),
         }),
         range: None,
+    }
+}
+
+/// Auto-detects the semantic analysis target for editor friendliness:
+/// programs that use `dom:*` without any Node-only calls (`file:*` or `console:read*`)
+/// are analyzed against `Target::Web` so browser/desktop apps do not produce false-positive `E039`.
+fn detect_analysis_target(program: &Program) -> Target {
+    let mut scan = TargetScan::default();
+    for item in &program.items {
+        match item {
+            TopLevelItem::Block(b) => scan.stmts(&b.body),
+            TopLevelItem::FnDef(f) => scan.stmts(&f.body),
+            TopLevelItem::Stmt(s) => scan.stmt(s),
+            TopLevelItem::Import { .. }
+            | TopLevelItem::VarsBlock(_)
+            | TopLevelItem::StructDef(_) => {}
+        }
+    }
+    if scan.has_dom && !scan.has_node_only {
+        Target::Web
+    } else {
+        Target::Node
+    }
+}
+
+#[derive(Default)]
+struct TargetScan {
+    has_dom: bool,
+    has_node_only: bool,
+}
+
+impl TargetScan {
+    fn record_call(&mut self, module: &str, action: &str) {
+        if module == "dom" {
+            self.has_dom = true;
+        } else if module == "file" || (module == "console" && action.starts_with("read")) {
+            self.has_node_only = true;
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::LocalVars { .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Kill { .. } => {}
+            Stmt::Attribute { value, .. } => self.expr(value),
+            Stmt::AttributeIndex { index, value, .. } => {
+                self.expr(index);
+                self.expr(value);
+            }
+            Stmt::AttributePath { steps, value, .. } => {
+                for step in steps {
+                    if let AccessStep::Index(idx) = step {
+                        self.expr(idx);
+                    }
+                }
+                self.expr(value);
+            }
+            Stmt::LetFormula { expr, .. } => self.expr(expr),
+            Stmt::Load { args, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+            }
+            Stmt::Call {
+                module,
+                action,
+                args,
+                ..
+            } => {
+                self.record_call(module, action);
+                self.call_args(args);
+            }
+            Stmt::Pipe { steps, .. } => self.stmts(steps),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.condition(condition);
+                self.stmts(then_body);
+                if let Some(eb) = else_body {
+                    self.stmts(eb);
+                }
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                self.condition(condition);
+                self.stmts(body);
+            }
+            Stmt::For { source, body, .. } => {
+                match source {
+                    ForSource::Range { start, end } => {
+                        self.expr(start);
+                        self.expr(end);
+                    }
+                    ForSource::Iterable(e) => self.expr(e),
+                }
+                self.stmts(body);
+            }
+            Stmt::Return { value, .. } | Stmt::Throw { value, .. } => self.expr(value),
+            Stmt::TryCatch {
+                try_body,
+                catch_body,
+                ..
+            } => {
+                self.stmts(try_body);
+                self.stmts(catch_body);
+            }
+        }
+    }
+
+    fn condition(&mut self, cond: &Condition) {
+        match cond {
+            Condition::Expr(e) => self.expr(e),
+            Condition::Distributed { value, .. } => self.expr(value),
+        }
+    }
+
+    fn call_args(&mut self, args: &[CallArg]) {
+        for arg in args {
+            match arg {
+                CallArg::Expr(e) => self.expr(e),
+                CallArg::Interpolated(parts) => {
+                    for p in parts {
+                        self.expr(p);
+                    }
+                }
+            }
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Ident(_) => {}
+            ExprKind::Unary { expr, .. } => self.expr(expr),
+            ExprKind::Call {
+                module,
+                action,
+                args,
+            } => {
+                self.record_call(module, action);
+                self.call_args(args);
+            }
+            ExprKind::FnCall { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::ListLit(elems) => {
+                for e in elems {
+                    self.expr(e);
+                }
+            }
+            ExprKind::MapLit(entries) => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::Index { target, index } => {
+                self.expr(target);
+                self.expr(index);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.expr(v);
+                }
+            }
+            ExprKind::FieldAccess { target, .. } => self.expr(target),
+        }
     }
 }
 
@@ -1732,8 +1918,11 @@ main(
         let HoverContents::Markup(m) = state.hover(&main_uri, catch_pos).unwrap().contents else { panic!() };
         assert!(m.value.contains("(catch) text: err"), "got: {}", m.value);
 
-        // Completion after `:` for all 10 stdlib modules.
-        for module in ["console", "list", "map", "math", "text", "json", "convert", "file", "time", "http"] {
+        // Completion after `:` for all 11 stdlib modules.
+        for module in [
+            "console", "list", "map", "math", "text", "json", "convert", "file", "time", "http",
+            "dom",
+        ] {
             let probe = format!("main(\n  {module}:\n)\n");
             state.did_change(&main_uri, probe.clone());
             let off = probe.find(':').unwrap() + 1;
@@ -1742,6 +1931,26 @@ main(
                 panic!("expected completions for {module}:");
             };
             assert!(!items.is_empty(), "empty completions for {module}:");
+            if module == "dom" {
+                let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+                assert_eq!(labels.len(), 12, "expected 12 dom actions, got: {labels:?}");
+                for expected in [
+                    "setHtml",
+                    "setText",
+                    "appendHtml",
+                    "appendCss",
+                    "setCss",
+                    "remove",
+                    "value",
+                    "setValue",
+                    "addClass",
+                    "removeClass",
+                    "waitEvent",
+                    "waitClick",
+                ] {
+                    assert!(labels.contains(&expected), "missing dom:{expected} in {labels:?}");
+                }
+            }
         }
 
         // Completion after `.` using last valid AST cache even when buffer has incomplete `current.`.
@@ -1799,6 +2008,70 @@ main(
         assert_eq!(cleared[0].uri, models_uri);
         assert!(cleared[0].diagnostics.is_empty());
         assert!(!state.published_uris.contains(&models_uri));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dom_hover_and_target_auto_detection() {
+        let dir = temp_dir("dom_target");
+        let app = dir.join("app.txr");
+        let dom_src = "\
+vars(
+  text: chosen
+)
+main(
+  dom:appendCss('.ok { color: green }')
+  dom:setHtml('#root', '<button id=\"ok\">OK</button>')
+  attribute:chosen = dom:waitClick(['#ok'])
+  dom:setText('#root', 'clicked')
+)
+load:main()
+";
+        fs::write(&app, dom_src).unwrap();
+        let app_uri = Url::from_file_path(&app).unwrap();
+
+        let mut state = AnalysisState::new();
+        let diags = state.did_open(&app_uri, dom_src.to_string());
+        assert!(diags.is_empty(), "unexpected diagnostics for web dom app: {diags:?}");
+
+        // Hover on `dom:waitClick`.
+        let action_off = dom_src.find("waitClick").unwrap();
+        let action_pos = crate::position::offset_to_position(dom_src, action_off);
+        let HoverContents::Markup(m) = state.hover(&app_uri, action_pos).expect("dom hover").contents else {
+            panic!("expected markdown hover");
+        };
+        assert!(m.value.contains("dom:waitClick(selectors: list<text>) -> text"), "got: {}", m.value);
+
+        // Hover on module name `dom`.
+        let mod_off = dom_src.find("dom:setText").unwrap();
+        let mod_pos = crate::position::offset_to_position(dom_src, mod_off);
+        let HoverContents::Markup(m) = state.hover(&app_uri, mod_pos).expect("dom module hover").contents else {
+            panic!("expected markdown hover");
+        };
+        assert!(m.value.contains("`dom`"), "got: {}", m.value);
+
+        // Target auto-detection checks.
+        let (dom_prog, _) = load_program_with_overlays(&app.to_string_lossy(), &state.overlays).unwrap();
+        assert_eq!(detect_analysis_target(&dom_prog), Target::Web);
+
+        let mixed_file = dir.join("mixed_file.txr");
+        let mixed_file_src = "main(\n  dom:remove('#x')\n  file:exists('a.txt')\n)\n";
+        fs::write(&mixed_file, mixed_file_src).unwrap();
+        let (mixed_prog, _) = load_program_with_overlays(&mixed_file.to_string_lossy(), &HashMap::new()).unwrap();
+        assert_eq!(detect_analysis_target(&mixed_prog), Target::Node);
+
+        let mixed_read = dir.join("mixed_read.txr");
+        let mixed_read_src = "vars(\n  text: s\n)\nmain(\n  dom:remove('#x')\n  attribute:s = console:read('?')\n)\n";
+        fs::write(&mixed_read, mixed_read_src).unwrap();
+        let (mixed_read_prog, _) = load_program_with_overlays(&mixed_read.to_string_lossy(), &HashMap::new()).unwrap();
+        assert_eq!(detect_analysis_target(&mixed_read_prog), Target::Node);
+
+        let node_only = dir.join("node_only.txr");
+        let node_only_src = "main(\n  console:printLine('hi')\n)\n";
+        fs::write(&node_only, node_only_src).unwrap();
+        let (node_prog, _) = load_program_with_overlays(&node_only.to_string_lossy(), &HashMap::new()).unwrap();
+        assert_eq!(detect_analysis_target(&node_prog), Target::Node);
 
         let _ = fs::remove_dir_all(&dir);
     }

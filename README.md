@@ -6,10 +6,16 @@
 
 **Trix** é uma linguagem de programação tipada estaticamente, de sintaxe legível e próxima da fala humana, que transpila para **JavaScript ESModules (`.mjs`)** (Node.js / Bun / navegador) por meio de um compilador escrito em **Rust** com **zero dependências externas**.
 
-> **Referência rápida completa (`v1.5.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
+> **Referência rápida completa (`v1.6.0`):** consulte [docs/REFERENCE.md](./docs/REFERENCE.md) (tabelas, precedência, stdlib incluindo `dom:`, CLI, `trix desktop`, `trix lsp`, `--target=web`, `trix dev` e guia anti-alucinação).
 
-## Destaques da v1.5.0
+## Destaques da v1.6.0
 
+- **Módulo Nativo `dom:` para Web e Desktop (`--target=web`):**
+  - 12 ações tipadas para construir UIs, injetar CSS e aguardar eventos diretamente em `.txr` sem precisar escrever JavaScript manual: `dom:setHtml`, `dom:setText`, `dom:appendHtml`, `dom:appendCss` (com deduplicação automática de `<style>`), `dom:setCss` (estilos dinâmicos por chave `data-trix-css`), `dom:remove`, `dom:value`, `dom:setValue`, `dom:addClass`, `dom:removeClass`, `dom:waitEvent` e `dom:waitClick` (canceláveis via `kill:` / `AbortController`).
+  - Tree-shaking estrito (`_dom` só é emitido quando usado), checagem de pureza `E034` (`fn`/`let`) e validação de alvo `E039` (`dom:*` rejeitado em `--target=node` com `hint:`).
+  - Suporte completo no **`trix-lsp`** (11 módulos na stdlib, `completion`, `hover` e auto-detecção de `Target::Web` sem falso-positivo `E039`) e na extensão **VS Code `1.6.0`**.
+- **Showcase de Modal Nativo (`examples/modal_demo/`):**
+  - `index.html` mínimo (`<div id="app"></div>` + `<script type="module" src="./dist/app.mjs"></script>`) com 100% da interface, CSS base, alternância dinâmica de cor de destaque (`#E63946` ↔ `#06b6d4`) e modal interativo escritos em [`examples/modal_demo/app.txr`](./examples/modal_demo/app.txr).
 - **Casca Desktop Nativa `trix-desktop` (`crates/trix-desktop/` + `trix desktop`):**
   - Novo membro do Cargo workspace (`members = [".", "crates/trix-lsp", "crates/trix-desktop"]`), mantendo o compilador `trix` na raiz com **zero dependências externas**.
   - Compila automaticamente o `.txr` em `--target=web` e abre uma janela nativa (`tao` + `wry`) servindo assets via protocolo customizado **`trix://localhost/...`** (zero portas TCP, MIME types, proteção contra path traversal `403`).
@@ -48,7 +54,7 @@
   - GitHub Actions com Rust stable + Node.js 22 rodando `RUSTFLAGS="-D warnings" cargo test`, validação da extensão VS Code, `trix check` e regressão de todos os exemplos no Node.js.
 - **Biblioteca Padrão (Stdlib) completa e tipada:**
   - **Síncronos e puros** (permitidos em blocos, `fn` e `let`): `list:`, `map:`, `math:`, `text:`, `json:` (sem `any`, com validação recursiva de schema em `json:parse` incluindo `map<text, V>`) e `convert:`.
-  - **Impuros** (proibidos em `fn` e `let`, com `AbortController` nas operações assíncronas): `console:`, `file:` (`node:fs/promises`), `time:` (`time:now()` síncrono e `time:sleep(ms)` cancelável) e `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo).
+  - **Impuros** (proibidos em `fn` e `let`, com `AbortController` nas operações assíncronas): `console:`, `file:` (`node:fs/promises`), `time:` (`time:now()` síncrono e `time:sleep(ms)` cancelável), `http:` (`http:get`/`post`/`postJson` sobre `fetch` nativo) e `dom:` (HTML, CSS e eventos nativos para `--target=web`).
 - **Tratamento de erros (`try` / `catch` / `throw`):**
   - Captura segura e tipada (`err: text`) em blocos e funções puras `fn`, cobrindo `throw`, `RangeError` de `list:`, `TypeError`/`SyntaxError` de `json:parse`, falhas de `file:` e erros HTTP 4xx/5xx, com proteção cooperativa de `AbortController`.
 - **Módulos multi-arquivo (`import`) e diagnósticos `SourceMap`:**
@@ -146,6 +152,20 @@ main(
 load:main()
 ```
 
+## Showcase de Modal Nativo (`examples/modal_demo/`)
+
+Aplicação web/desktop escrita **100% em Trix** com o módulo nativo `dom:` (`examples/modal_demo/index.html` contém apenas `<div id="app"></div>` e o `<script type="module">`):
+
+- [`examples/modal_demo/app.txr`](./examples/modal_demo/app.txr) — CSS base com `dom:appendCss`, tema dinâmico com `dom:setCss('accent', ...)` (`#E63946` ↔ `#06b6d4`), UI via `dom:setHtml`/`dom:setText`, modal `modalConfirmacao` com `dom:appendHtml` + `dom:waitClick` + `dom:remove` + `kill:modalConfirmacao()` e loop de eventos em `main`
+- [`examples/modal_demo/index.html`](./examples/modal_demo/index.html) — casca HTML mínima
+
+```bash
+trix check --json --target=web examples/modal_demo/app.txr
+trix dev examples/modal_demo/app.txr --port 3000
+# ou como app desktop nativo:
+trix desktop examples/modal_demo/app.txr --title "Trix Modal Nativo" --width 720 --height 540
+```
+
 ## Showcase Desktop Nativo (`examples/desktop_demo/`)
 
 Aplicação desktop nativa sem Electron e sem servidor TCP: `trix desktop` compila `app.txr` em `--target=web`, serve `index.html` e `./dist/app.mjs` via protocolo `trix://localhost/...` e injeta a ponte IPC `window.trixDesktop` (`setTitle`, `storageSave`, `storageLoad`, `close`), com fallback gracioso caso aberta no navegador via `trix dev`:
@@ -185,12 +205,13 @@ trix run examples/task_manager/main.txr
 
 ## Documentação e Exemplos
 
-- **Referência rápida da linguagem (`v1.5.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
+- **Referência rápida da linguagem (`v1.6.0`):** [docs/REFERENCE.md](./docs/REFERENCE.md)
 - **Especificação oficial da linguagem:** [SPEC.md](./SPEC.md)
 - **Histórico de versões:** [CHANGELOG.md](./CHANGELOG.md)
 - **Contexto técnico do projeto:** [AI_CONTEXT.md](./AI_CONTEXT.md)
 - **Extensão VS Code:** [editors/vscode/README.md](./editors/vscode/README.md)
 - **Exemplos prontos:** [examples/](./examples/)
+  - [examples/modal_demo/](./examples/modal_demo/) — Showcase de Modal Nativo (`dom:appendCss`, `dom:setCss`, `dom:setHtml`, `dom:appendHtml`, `dom:setText`, `dom:waitClick`, `dom:remove` e `kill:`; roda em `trix dev` e `trix desktop`)
   - [examples/desktop_demo/](./examples/desktop_demo/) — Showcase Desktop Nativo WebView (`trix desktop`, protocolo `trix://`, ponte IPC `window.trixDesktop`, `struct Note`, `map<text, Note>`, `json:`, `convert:`, `let` e `try`/`catch`)
   - [examples/web_demo/](./examples/web_demo/) — Showcase Web 100% Browser (`--target=web` + `trix dev`, `struct`, `map<K, V>`, `fn`, `let`, `convert:` e `try`/`catch`/`throw` sem `server.mjs`)
   - [examples/v12_demo.txr](./examples/v12_demo.txr) — mapas tipados `map<K, V>`, módulo `map:`, matriz `list<list<num>>`, roundtrip `json:` com `map<text, Expense>`, `fn` pura, `let` reativo e `RangeError` via `try`/`catch`
